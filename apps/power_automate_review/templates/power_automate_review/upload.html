@@ -1,4 +1,4 @@
-{% extends "analyzer/base.html" %}
+{% extends "power_automate_review/base.html" %}
 {% load static %}
 {% block title %}Analyze Power Automate Project{% endblock %}
 
@@ -20,8 +20,8 @@
   class="form form-clean"
   id="uploadForm"
   novalidate
-  data-upload-url="{% url 'upload' %}"
-  action="{% if pick_id and platform == 'desktop' %}{% url 'select_desktop_files' pick_id=pick_id %}{% elif pick_id %}{% url 'select_jsons' pick_id=pick_id %}{% else %}{% url 'upload' %}{% endif %}"
+  data-upload-url="{% url 'power_automate_review:upload' %}"
+  action="{% if pick_id and platform == 'desktop' %}{% url 'power_automate_review:select_desktop_files' pick_id=pick_id %}{% elif pick_id %}{% url 'power_automate_review:select_jsons' pick_id=pick_id %}{% else %}{% url 'power_automate_review:upload' %}{% endif %}"
 >
     {% csrf_token %}
 
@@ -570,5 +570,5 @@
   </div>
 </div>
 
-<script src="{% static 'analyzer/upload_analyzer.js' %}"></script>
+<script src="{% static 'power_automate_review/upload_analyzer.js' %}"></script>
 {% endblock %}

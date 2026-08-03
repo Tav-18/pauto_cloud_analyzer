@@ -24,7 +24,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    "analyzer",
+    "apps.power_automate_review.apps.PowerAutomateReviewConfig",
 ]
 
 

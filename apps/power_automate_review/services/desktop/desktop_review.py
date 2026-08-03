@@ -7,7 +7,7 @@ from typing import Any
 from anthropic import Anthropic
 from dotenv import load_dotenv
 
-from .claude_review import (
+from ..cloud.claude_review import (
     BETAS,
     CODE_EXECUTION_TOOL,
     DEFAULT_TIMEOUT_SECONDS,

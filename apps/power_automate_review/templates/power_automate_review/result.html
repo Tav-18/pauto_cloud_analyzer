@@ -1,4 +1,4 @@
-{% extends "analyzer/base.html" %}
+{% extends "power_automate_review/base.html" %}
 {% load static %}
 {% block title %}Analysis Results{% endblock %}
 
@@ -25,7 +25,7 @@
       <div class="alert alert-error">{{ error }}</div>
 
       <div class="submit-bar submit-bar--centered">
-        <a class="btn btn-secondary" href="{% url 'upload' %}">Back</a>
+        <a class="btn btn-secondary" href="{% url 'power_automate_review:upload' %}">Back</a>
       </div>
     {% else %}
   <article class="metric-card metric-card--core metric-card--{{ compliance_theme }}">
@@ -163,8 +163,8 @@
         </div>
 
         <div class="result-actions-bar__buttons">
-          <a class="btn btn-primary" href="{% url 'download_excel' run_id %}">Download Incidents Report</a>
-          <a class="btn btn-secondary" href="{% url 'upload' %}">Back to Home</a>
+          <a class="btn btn-primary" href="{% url 'power_automate_review:download_excel' run_id %}">Download Incidents Report</a>
+          <a class="btn btn-secondary" href="{% url 'power_automate_review:upload' %}">Back to Home</a>
         </div>
       </div>
     {% endif %}
@@ -442,6 +442,6 @@
   </div>
 </section>
 
-    <script src="{% static 'analyzer/upload_analyzer.js' %}"></script>
+    <script src="{% static 'power_automate_review/upload_analyzer.js' %}"></script>
   {% endif %}
 {% endblock %}

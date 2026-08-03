@@ -20,20 +20,20 @@ from .forms import (
     PLATFORM_DESKTOP,
     UploadSolutionZipForm,
 )
-from .services.claude_review import ClaudeReviewError, run_cloud_review
-from .services.desktop_inventory import collect_desktop_metrics
-from .services.desktop_review import run_desktop_review
-from .services.desktop_source import (
+from .services.cloud.claude_review import ClaudeReviewError, run_cloud_review
+from .services.desktop.desktop_inventory import collect_desktop_metrics
+from .services.desktop.desktop_review import run_desktop_review
+from .services.desktop.desktop_source import (
     DesktopSourceError,
     prepare_desktop_sources,
 )
-from .services.excel_export import export_review_to_xlsx
-from .services.flow_inventory import collect_flow_metrics
-from .services.review_normalizer import (
+from .services.exporters.excel_export import export_review_to_xlsx
+from .services.cloud.flow_inventory import collect_flow_metrics
+from .services.common.review_normalizer import (
     merge_normalized_reviews,
     normalize_review_payload,
 )
-from .services.zip_reader import extract_zip, find_json_files, save_upload
+from .services.common.zip_reader import extract_zip, find_json_files, save_upload
 
 
 
@@ -250,7 +250,7 @@ def _render_upload_with_picker(
 
     return render(
         request,
-        "analyzer/upload.html",
+        "power_automate_review/upload.html",
         {
             "form": form,
             "platform": platform,
@@ -287,7 +287,7 @@ def _render_upload_with_desktop_picker(
 
     return render(
         request,
-        "analyzer/upload.html",
+        "power_automate_review/upload.html",
         {
             "form": form,
             "platform": PLATFORM_DESKTOP,
@@ -450,7 +450,7 @@ def upload_view(request):
 
                     return render(
                         request,
-                        "analyzer/upload.html",
+                        "power_automate_review/upload.html",
                         {
                             "form": form,
                             "platform": platform,
@@ -467,7 +467,7 @@ def upload_view(request):
 
                     return render(
                         request,
-                        "analyzer/upload.html",
+                        "power_automate_review/upload.html",
                         {
                             "form": form,
                             "platform": platform,
@@ -556,7 +556,7 @@ def upload_view(request):
 
                 return render(
                     request,
-                    "analyzer/upload.html",
+                    "power_automate_review/upload.html",
                     {
                         "form": form,
                         "platform": platform,
@@ -576,7 +576,7 @@ def upload_view(request):
 
                 return render(
                     request,
-                    "analyzer/upload.html",
+                    "power_automate_review/upload.html",
                     {
                         "form": form,
                         "platform": platform,
@@ -629,7 +629,7 @@ def upload_view(request):
 
     return render(
         request,
-        "analyzer/upload.html",
+        "power_automate_review/upload.html",
         {
             "form": form,
             "platform": platform,
@@ -643,7 +643,7 @@ def select_jsons_view(request, pick_id: str):
     data = request.session.get(f"pick:{pick_id}")
 
     if not data:
-        return redirect("upload")
+        return redirect("power_automate_review:upload")
 
     platform = data.get(
         "platform",
@@ -651,7 +651,7 @@ def select_jsons_view(request, pick_id: str):
     )
 
     if platform != PLATFORM_CLOUD:
-        return redirect("upload")
+        return redirect("power_automate_review:upload")
 
     candidates = data.get("candidates", [])
     project_id = (
@@ -991,7 +991,7 @@ def select_desktop_files_view(request, pick_id: str):
     data = request.session.get(f"pick:{pick_id}")
 
     if not data:
-        return redirect("upload")
+        return redirect("power_automate_review:upload")
 
     platform = data.get(
         "platform",
@@ -999,7 +999,7 @@ def select_desktop_files_view(request, pick_id: str):
     )
 
     if platform != PLATFORM_DESKTOP:
-        return redirect("upload")
+        return redirect("power_automate_review:upload")
 
     candidates = data.get("candidates", [])
     project_id = (
@@ -1309,7 +1309,7 @@ def result_view(request, run_id: str):
     if not data:
         return render(
             request,
-            "analyzer/result.html",
+            "power_automate_review/result.html",
             {
                 "run_id": run_id,
                 "error": "No results for this run_id.",
@@ -1343,7 +1343,7 @@ def result_view(request, run_id: str):
 
     return render(
         request,
-        "analyzer/result.html",
+        "power_automate_review/result.html",
         {
             "run_id": run_id,
             "project_id": data.get("project_id", ""),
