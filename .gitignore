@@ -17,12 +17,22 @@ staticfiles/
 
 # Environment variables
 .env
+.env.local
+.env.production
 
 # Outputs / generated files
 outputs/
 *.xlsx
 *.csv
 *.jsonl
+*.log
+
+# Test / cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # IDE
 .vscode/
