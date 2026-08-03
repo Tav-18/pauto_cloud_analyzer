@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +14,6 @@ from .claude_review import (
     ClaudeReviewError,
     estimate_token_cost_usd,
     extract_text_from_response,
-    get_decimal_env,
     get_float_env,
     get_int_env,
     get_required_env,
@@ -28,7 +26,6 @@ from .claude_review import (
 
 DESKTOP_SCHEMA_VERSION = "pauto_desktop_rows_v1"
 DEFAULT_DESKTOP_MAX_TOKENS = 2048
-DEFAULT_DESKTOP_MAX_INPUT_TOKENS_PER_REQUEST = 25000
 
 
 def upload_txt_file(client: Anthropic, txt_path: str) -> str:
@@ -141,34 +138,6 @@ def _desktop_container(
     }
 
 
-def count_desktop_input_tokens(
-    *,
-    client: Anthropic,
-    model: str,
-    skill_id: str,
-    skill_version: str,
-    messages: list[dict[str, Any]],
-) -> int:
-    try:
-        response = client.beta.messages.count_tokens(
-            model=model,
-            betas=BETAS,
-            container=_desktop_container(
-                skill_id=skill_id,
-                skill_version=skill_version,
-            ),
-            messages=messages,
-            tools=[CODE_EXECUTION_TOOL],
-        )
-    except Exception as exc:
-        raise ClaudeReviewError(
-            "No se pudo contar los tokens de entrada Desktop antes del "
-            "análisis. No se inició la revisión para evitar un consumo no "
-            "estimado."
-        ) from exc
-
-    return int(getattr(response, "input_tokens", 0) or 0)
-
 
 def create_desktop_message(
     *,
@@ -182,6 +151,7 @@ def create_desktop_message(
     return client.beta.messages.create(
         model=model,
         max_tokens=max_tokens,
+        temperature=0,
         betas=BETAS,
         container=_desktop_container(
             skill_id=skill_id,
@@ -254,10 +224,6 @@ def run_desktop_review(
         "ANTHROPIC_DESKTOP_MAX_TOKENS",
         DEFAULT_DESKTOP_MAX_TOKENS,
     )
-    max_input_tokens_per_request = get_int_env(
-        "ANTHROPIC_DESKTOP_MAX_INPUT_TOKENS_PER_REQUEST",
-        DEFAULT_DESKTOP_MAX_INPUT_TOKENS_PER_REQUEST,
-    )
     timeout_seconds = get_float_env(
         "ANTHROPIC_TIMEOUT_SECONDS",
         DEFAULT_TIMEOUT_SECONDS,
@@ -266,12 +232,6 @@ def run_desktop_review(
     if max_tokens <= 0:
         raise ClaudeReviewError(
             "ANTHROPIC_DESKTOP_MAX_TOKENS debe ser mayor que 0."
-        )
-
-    if max_input_tokens_per_request <= 0:
-        raise ClaudeReviewError(
-            "ANTHROPIC_DESKTOP_MAX_INPUT_TOKENS_PER_REQUEST debe ser "
-            "mayor que 0."
         )
 
     # Sin reintentos automáticos del SDK.
@@ -310,36 +270,6 @@ def run_desktop_review(
             project_id=project_id,
             uploaded_txt_files=uploaded_txt_files,
         )
-
-        estimated_input_tokens = count_desktop_input_tokens(
-            client=client,
-            model=model,
-            skill_id=skill_id,
-            skill_version=skill_version,
-            messages=messages,
-        )
-
-        if estimated_input_tokens > max_input_tokens_per_request:
-            error_message = (
-                "La petición Desktop requiere aproximadamente "
-                f"{estimated_input_tokens:,} tokens de entrada y supera el "
-                "límite preventivo de "
-                f"{max_input_tokens_per_request:,}. No se inició el análisis."
-            )
-
-            write_execution_log(
-                model=model,
-                project_id=project_id,
-                selected_files=selected_files,
-                usage=total_usage,
-                usage_calls=usage_calls,
-                estimated_token_cost_usd=None,
-                status="desktop_input_token_limit_reached",
-                error=error_message,
-            )
-            log_written = True
-
-            raise ClaudeReviewError(error_message)
 
         response = create_desktop_message(
             client=client,
@@ -513,7 +443,7 @@ def run_desktop_review(
             "usage": total_usage,
             "usage_calls": usage_calls,
             "tokens_used": total_tokens_used(total_usage),
-            "estimated_input_tokens": estimated_input_tokens,
+            "estimated_input_tokens": 0,
             "estimated_token_cost_usd": (
                 float(estimated_token_cost_usd)
                 if estimated_token_cost_usd is not None
