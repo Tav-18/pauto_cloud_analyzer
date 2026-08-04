@@ -984,7 +984,7 @@ def select_jsons_view(request, pick_id: str):
         },
     )
 
-    return redirect("result", run_id=run_id)
+    return redirect("power_automate_review:result", run_id=run_id)
 
 
 def select_desktop_files_view(request, pick_id: str):
@@ -1298,7 +1298,7 @@ def select_desktop_files_view(request, pick_id: str):
     )
 
     return redirect(
-        "result",
+        "power_automate_review:result",
         run_id=run_id,
     )
 
