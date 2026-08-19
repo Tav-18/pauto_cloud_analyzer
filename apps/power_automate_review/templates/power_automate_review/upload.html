@@ -269,6 +269,32 @@
             >×</button>
           </div>
 
+          {% if desktop_preprocess_summary and desktop_preprocess_summary.heavy_count %}
+            <div class="desktop-pending-note desktop-cost-note">
+              <strong>Heavy Desktop files detected</strong>
+              <span>
+                Cost-control protection is active.
+                {{ desktop_preprocess_summary.heavy_count }} file(s) required review before AI analysis.
+                {% if desktop_preprocess_summary.cleaned_count %}
+                  {{ desktop_preprocess_summary.cleaned_count }} file(s) were automatically cleaned before AI analysis by removing PAD technical repository data from the AI copy only.
+                {% endif %}
+                {% if desktop_preprocess_summary.allowed_heavy_count %}
+                  {{ desktop_preprocess_summary.allowed_heavy_count }} file(s) are still large but remain below the safety limit, so they can be analyzed with warning.
+                {% endif %}
+                {% if desktop_preprocess_summary.blocked_count %}
+                  {{ desktop_preprocess_summary.blocked_count }} file(s) remain above the safety limit and will not be sent to AI in the normal analysis.
+                  {% if desktop_preprocess_summary.split_available_count %}
+                    Split mode is available for {{ desktop_preprocess_summary.split_available_count }} skipped file(s), divided into {{ desktop_preprocess_summary.split_part_count }} smaller part(s).
+                    Use it only when that subflow is mandatory and the cost is approved.
+                  {% else %}
+                    If one skipped subflow is mandatory, analyze it separately only after cost approval, or split/clean the subflow and upload it again.
+                  {% endif %}
+                {% endif %}
+                Original TXT files were not modified.
+              </span>
+            </div>
+          {% endif %}
+
           {% if show_desktop_picker %}
             <div class="flow-summary-card" id="desktopSummaryCard">
               <div class="flow-summary-card__row">
@@ -494,6 +520,33 @@
         <div class="alert alert-error" id="desktopPickerError" hidden></div>
       {% endif %}
 
+      {% if desktop_preprocess_summary and desktop_preprocess_summary.blocked_count %}
+        <div class="desktop-skipped-modal-note">
+          <strong>Skipped subflows are protected from normal analysis.</strong>
+          <span>
+            They are not selected by default because sending them complete could generate a high AI cost.
+            If one is mandatory, approve split mode below. The system will send smaller parts in separate AI calls
+            and label every part as belonging to the same original subflow.
+          </span>
+        </div>
+
+        {% if desktop_preprocess_summary.split_available_count %}
+          <label class="desktop-split-approval-card">
+            <input
+              type="checkbox"
+              id="desktopSplitApproval"
+              value="1"
+            >
+            <span>
+              Approve split analysis for skipped subflows in this run.
+              <small>
+                Use only when the skipped file is mandatory. This does not modify the original TXT and does not bypass the run budget.
+              </small>
+            </span>
+          </label>
+        {% endif %}
+      {% endif %}
+
       <div class="selection-toolbar selection-toolbar--modal">
         <div class="action-group">
           <button type="button" class="btn btn-secondary" id="desktopSelectAllBtn">
@@ -505,24 +558,32 @@
         </div>
       </div>
 
-      <div class="summary-table-wrap">
-        <table class="summary-table json-picker-table">
+      <p class="desktop-scroll-hint">
+        Tip: if the table is wider than the modal, use the horizontal scroll bar to see size and status details.
+      </p>
+
+      <div class="summary-table-wrap summary-table-wrap--desktop-picker">
+        <table class="summary-table json-picker-table desktop-picker-table">
           <thead>
             <tr>
               <th class="checkbox-col">Select</th>
               <th>Subflow</th>
               <th>Source File</th>
+              <th>Original Size</th>
+              <th>AI Size</th>
+              <th>Status</th>
             </tr>
           </thead>
           <tbody>
             {% for item in desktop_candidates %}
-              <tr>
+              <tr class="{% if item.analysis_blocked %}desktop-blocked-row{% endif %}">
                 <td class="checkbox-col">
                   <input
                     type="checkbox"
                     value="{{ item.id }}"
                     class="desktop-checkbox"
                     {% if item.id in selected_desktop_ids %}checked{% endif %}
+                    {% if item.analysis_blocked %}disabled aria-disabled="true" title="Skipped: approve split mode to analyze this subflow by smaller parts." data-blocked="true" data-split-available="{{ item.split_available|yesno:'true,false' }}" aria-label="Skipped subflow blocked from normal analysis"{% endif %}
                   >
                 </td>
                 <td>
@@ -531,10 +592,44 @@
                 <td>
                   <div class="json-rel-path">{{ item.rel_path }}</div>
                 </td>
+                <td>
+                  <div class="json-rel-path">{{ item.original_size_bytes|filesizeformat }}</div>
+                </td>
+                <td>
+                  <div class="json-rel-path">
+                    {{ item.analysis_size_bytes|filesizeformat }}
+                    {% if item.was_cleaned %}
+                      <br><small class="desktop-muted-text">-{{ item.reduction_pct }}%</small>
+                    {% endif %}
+                  </div>
+                </td>
+                <td>
+                  {% if item.analysis_blocked %}
+                    <span class="badge-mini badge-mini--danger">Skipped</span>
+                    <div class="desktop-muted-text">Normal run blocked</div>
+                    {% if item.split_available %}
+                      <div class="desktop-muted-text">Split mode available: {{ item.split_part_count }} parts</div>
+                      <div class="desktop-muted-text">Approve split mode, then select this row</div>
+                    {% else %}
+                      <div class="desktop-muted-text">Requires separate cost approval</div>
+                    {% endif %}
+                  {% elif item.was_cleaned %}
+                    <span class="badge-mini badge-mini--warning">Cleaned</span>
+                    <div class="desktop-muted-text">AI copy reduced</div>
+                  {% elif item.is_heavy %}
+                    <span class="badge-mini badge-mini--warning">Heavy</span>
+                    <div class="desktop-muted-text">Allowed with warning</div>
+                  {% else %}
+                    <span class="badge-mini badge-mini--success">Ready</span>
+                  {% endif %}
+                  {% if item.estimated_input_cost_usd %}
+                    <div class="desktop-muted-text">Est. input: ${{ item.estimated_input_cost_usd }}</div>
+                  {% endif %}
+                </td>
               </tr>
             {% empty %}
               <tr>
-                <td colspan="3" class="empty-state-cell">
+                <td colspan="6" class="empty-state-cell">
                   No PAD TXT subflows were found in the uploaded source.
                 </td>
               </tr>
@@ -570,5 +665,196 @@
   </div>
 </div>
 
-<script src="{% static 'power_automate_review/upload_analyzer.js' %}"></script>
+
+<style>
+  .info-modal__dialog--wide {
+    width: min(1180px, calc(100vw - 32px));
+    max-width: none;
+  }
+
+  .summary-table-wrap--desktop-picker {
+    width: 100%;
+    max-height: min(62vh, 620px);
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 18px;
+  }
+
+  .desktop-picker-table {
+    min-width: 1180px;
+  }
+
+  .desktop-picker-table th,
+  .desktop-picker-table td {
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+
+  .desktop-picker-table th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: #f8f7fc;
+  }
+
+  .desktop-picker-table th:nth-child(1),
+  .desktop-picker-table td:nth-child(1) {
+    position: sticky;
+    left: 0;
+    z-index: 4;
+    min-width: 86px;
+    background: #fff;
+  }
+
+  .desktop-picker-table th:nth-child(1) {
+    z-index: 6;
+    background: #f8f7fc;
+  }
+
+  .desktop-picker-table th:nth-child(2),
+  .desktop-picker-table td:nth-child(2) {
+    position: sticky;
+    left: 86px;
+    z-index: 4;
+    min-width: 260px;
+    background: #fff;
+    box-shadow: 12px 0 18px -18px rgba(15, 23, 42, 0.45);
+  }
+
+  .desktop-picker-table th:nth-child(2) {
+    z-index: 6;
+    background: #f8f7fc;
+  }
+
+  .desktop-picker-table th:nth-child(3),
+  .desktop-picker-table td:nth-child(3) {
+    min-width: 380px;
+  }
+
+  .summary-table-wrap--desktop-picker::-webkit-scrollbar {
+    height: 10px;
+    width: 10px;
+  }
+
+  .summary-table-wrap--desktop-picker::-webkit-scrollbar-track {
+    background: rgba(124, 58, 237, 0.08);
+    border-radius: 999px;
+  }
+
+  .summary-table-wrap--desktop-picker::-webkit-scrollbar-thumb {
+    background: rgba(124, 58, 237, 0.42);
+    border-radius: 999px;
+  }
+
+  .summary-table-wrap--desktop-picker::-webkit-scrollbar-thumb:hover {
+    background: rgba(124, 58, 237, 0.68);
+  }
+
+  .desktop-scroll-hint {
+    margin: 0 0 12px;
+    color: #64748b;
+    font-size: 0.9rem;
+  }
+
+  .desktop-blocked-row {
+    opacity: 0.72;
+  }
+
+  .desktop-blocked-row input[type="checkbox"] {
+    cursor: not-allowed;
+  }
+
+
+  .desktop-blocked-row.desktop-split-unlocked {
+    opacity: 1;
+  }
+
+  .desktop-blocked-row.desktop-split-unlocked input[type="checkbox"] {
+    cursor: pointer;
+  }
+
+  .desktop-checkbox.is-split-unlocked {
+    accent-color: #7c3aed;
+  }
+
+  .desktop-muted-text {
+    margin-top: 6px;
+    color: #64748b;
+    font-size: 0.78rem;
+  }
+
+  .desktop-cost-note span {
+    display: block;
+    line-height: 1.55;
+  }
+
+  .desktop-skipped-modal-note {
+    display: grid;
+    gap: 4px;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    border-radius: 16px;
+    background: rgba(245, 158, 11, 0.08);
+    color: #475569;
+    font-size: 0.9rem;
+  }
+
+  .desktop-skipped-modal-note strong {
+    color: #7c2d12;
+  }
+
+  .badge-mini--warning {
+    background: rgba(245, 158, 11, 0.12);
+    color: #92400e;
+    border-color: rgba(245, 158, 11, 0.28);
+  }
+
+  .badge-mini--danger {
+    background: rgba(239, 68, 68, 0.12);
+    color: #991b1b;
+    border-color: rgba(239, 68, 68, 0.28);
+  }
+
+  .desktop-split-approval-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border: 1px solid rgba(124, 58, 237, 0.22);
+    border-radius: 16px;
+    background: rgba(124, 58, 237, 0.06);
+    color: #334155;
+    font-size: 0.9rem;
+    cursor: pointer;
+  }
+
+  .desktop-split-approval-card input {
+    margin-top: 3px;
+  }
+
+  .desktop-split-approval-card span {
+    display: grid;
+    gap: 4px;
+    line-height: 1.35;
+  }
+
+  .desktop-split-approval-card small {
+    color: #64748b;
+    font-size: 0.8rem;
+  }
+
+  @media (max-width: 768px) {
+    .info-modal__dialog--wide {
+      width: calc(100vw - 18px);
+    }
+
+    .desktop-picker-table {
+      min-width: 980px;
+    }
+  }
+</style>
+
+<script src="{% static 'power_automate_review/upload_analyzer.js' %}?v=desktop-split-checkbox-fix-20260818"></script>
 {% endblock %}

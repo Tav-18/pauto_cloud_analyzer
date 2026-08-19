@@ -6,6 +6,8 @@ import zipfile
 from pathlib import Path
 from typing import Iterable
 
+from .desktop_preprocessor import build_desktop_ai_source
+
 
 FUNCTION_PATTERN = re.compile(
     r"^\s*FUNCTION\s+(?P<name>.+?)\s+GLOBAL\s*$",
@@ -128,7 +130,25 @@ def prepare_desktop_sources(
             "The Desktop source exceeds the maximum uncompressed TXT size of 50 MB."
         )
 
+    ai_source_root = workspace_path / "desktop_ai_source"
+    ai_source_root.mkdir(parents=True, exist_ok=True)
+
     candidates = []
+    preprocess_summary = {
+        "total_original_bytes": 0,
+        "total_analysis_bytes": 0,
+        "heavy_count": 0,
+        "cleaned_count": 0,
+        "blocked_count": 0,
+        "allowed_heavy_count": 0,
+        "split_available_count": 0,
+        "split_part_count": 0,
+        "split_estimated_input_tokens": 0,
+        "split_estimated_input_cost_usd": 0.0,
+        "estimated_input_tokens": 0,
+        "estimated_input_cost_usd": 0.0,
+    }
+
     for index, file_path in enumerate(txt_files):
         file_size = file_path.stat().st_size
         if file_size > MAX_SINGLE_TXT_BYTES:
@@ -143,14 +163,69 @@ def prepare_desktop_sources(
             fallback=fallback_name,
         )
 
+        ai_source = build_desktop_ai_source(
+            file_path=file_path,
+            text=text,
+            ai_root=ai_source_root,
+        )
+
+        preprocess_summary["total_original_bytes"] += ai_source.original_size_bytes
+        preprocess_summary["total_analysis_bytes"] += ai_source.analysis_size_bytes
+        preprocess_summary["estimated_input_tokens"] += ai_source.estimated_input_tokens
+        preprocess_summary["estimated_input_cost_usd"] = round(
+            float(preprocess_summary["estimated_input_cost_usd"])
+            + ai_source.estimated_input_cost_usd,
+            6,
+        )
+
+        if ai_source.is_heavy:
+            preprocess_summary["heavy_count"] += 1
+
+        if ai_source.was_cleaned:
+            preprocess_summary["cleaned_count"] += 1
+
+        if ai_source.analysis_blocked:
+            preprocess_summary["blocked_count"] += 1
+
+        if ai_source.split_available:
+            preprocess_summary["split_available_count"] += 1
+            preprocess_summary["split_part_count"] += ai_source.split_part_count
+            preprocess_summary["split_estimated_input_tokens"] += ai_source.split_estimated_input_tokens
+            preprocess_summary["split_estimated_input_cost_usd"] = round(
+                float(preprocess_summary["split_estimated_input_cost_usd"])
+                + ai_source.split_estimated_input_cost_usd,
+                6,
+            )
+
+        if ai_source.is_heavy and not ai_source.analysis_blocked:
+            preprocess_summary["allowed_heavy_count"] += 1
+
         candidates.append(
             {
                 "id": str(index),
                 "display_name": display_name,
                 "rel_path": file_path.relative_to(source_root).as_posix(),
-                "full_path": str(file_path),
+                # full_path now points to the AI-safe/preprocessed copy.
+                "full_path": ai_source.analysis_path,
+                "analysis_path": ai_source.analysis_path,
+                "original_full_path": ai_source.original_path,
                 "source_file_name": file_path.name,
                 "name_detected_from_function": display_name != fallback_name,
+                "original_size_bytes": ai_source.original_size_bytes,
+                "analysis_size_bytes": ai_source.analysis_size_bytes,
+                "estimated_input_tokens": ai_source.estimated_input_tokens,
+                "estimated_input_cost_usd": ai_source.estimated_input_cost_usd,
+                "was_cleaned": ai_source.was_cleaned,
+                "has_control_repository": ai_source.has_control_repository,
+                "is_heavy": ai_source.is_heavy,
+                "analysis_blocked": ai_source.analysis_blocked,
+                "reduction_pct": ai_source.reduction_pct,
+                "preprocessing_notes": ai_source.notes,
+                "split_available": ai_source.split_available,
+                "split_part_count": ai_source.split_part_count,
+                "split_analysis_paths": ai_source.split_analysis_paths,
+                "split_estimated_input_tokens": ai_source.split_estimated_input_tokens,
+                "split_estimated_input_cost_usd": ai_source.split_estimated_input_cost_usd,
             }
         )
 
@@ -159,6 +234,8 @@ def prepare_desktop_sources(
         "source_name": source_name,
         "source_size": source_size,
         "source_root": str(source_root),
+        "ai_source_root": str(ai_source_root),
+        "preprocess_summary": preprocess_summary,
         "candidates": candidates,
     }
 

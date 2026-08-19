@@ -62,6 +62,7 @@ const desktopClearAllBtn = document.getElementById("desktopClearAllBtn");
 const desktopCheckboxes = Array.from(
   document.querySelectorAll(".desktop-checkbox")
 );
+const desktopSplitApproval = document.getElementById("desktopSplitApproval");
 
   const selectedJsonsContainer = document.getElementById("selectedJsonsContainer");
   const selectedFlowsSummary = document.getElementById("selectedFlowsSummary");
@@ -567,7 +568,7 @@ function syncPlatformUI() {
 
   function getSelectedDesktopCount() {
     if (!hasDesktopPickerState) return 0;
-    return desktopCheckboxes.filter((cb) => cb.checked).length;
+    return desktopCheckboxes.filter((cb) => cb.checked && !cb.disabled).length;
   }
 
   function showFileError(show, message) {
@@ -853,7 +854,7 @@ function discoverFlowsImmediately() {
     selectedDesktopFilesContainer.innerHTML = "";
 
     desktopCheckboxes
-      .filter((checkbox) => checkbox.checked)
+      .filter((checkbox) => checkbox.checked && !checkbox.disabled)
       .forEach((checkbox) => {
         const hidden = document.createElement("input");
         hidden.type = "hidden";
@@ -861,6 +862,55 @@ function discoverFlowsImmediately() {
         hidden.value = checkbox.value;
         selectedDesktopFilesContainer.appendChild(hidden);
       });
+
+    if (desktopSplitApproval && desktopSplitApproval.checked) {
+      const splitApproved = document.createElement("input");
+      splitApproved.type = "hidden";
+      splitApproved.name = "desktop_split_approved";
+      splitApproved.value = "1";
+      selectedDesktopFilesContainer.appendChild(splitApproved);
+    }
+  }
+
+  function syncDesktopSplitApproval() {
+    const approved = !!(
+      desktopSplitApproval
+      && desktopSplitApproval.checked
+    );
+
+    desktopCheckboxes.forEach(function (checkbox) {
+      if (checkbox.dataset.blocked !== "true") return;
+
+      const splitAvailable = checkbox.dataset.splitAvailable === "true";
+      const canEnable = approved && splitAvailable;
+      const row = checkbox.closest("tr");
+
+      checkbox.disabled = !canEnable;
+      checkbox.setAttribute("aria-disabled", canEnable ? "false" : "true");
+      checkbox.classList.toggle("is-split-unlocked", canEnable);
+
+      if (row) {
+        row.classList.toggle("desktop-split-unlocked", canEnable);
+      }
+
+      if (canEnable) {
+        checkbox.title = "Split mode approved: select this subflow to analyze it by smaller parts.";
+        checkbox.setAttribute(
+          "aria-label",
+          "Split mode approved. Select skipped subflow for split analysis."
+        );
+      } else {
+        checkbox.checked = false;
+        checkbox.title = "Skipped: approve split mode to analyze this subflow by smaller parts.";
+        checkbox.setAttribute(
+          "aria-label",
+          "Skipped subflow blocked from normal analysis"
+        );
+      }
+    });
+
+    updateSelectedDesktopCount();
+    syncHiddenSelectedDesktopInputs();
   }
 
   function showAnalyzeOverlay(message) {
@@ -1190,7 +1240,9 @@ if (clearBtn) {
   if (desktopSelectAllBtn) {
     desktopSelectAllBtn.addEventListener("click", function () {
       desktopCheckboxes.forEach((checkbox) => {
-        checkbox.checked = true;
+        if (!checkbox.disabled) {
+          checkbox.checked = true;
+        }
       });
       updateSelectedDesktopCount();
     });
@@ -1208,6 +1260,10 @@ if (clearBtn) {
   desktopCheckboxes.forEach((checkbox) => {
     checkbox.addEventListener("change", updateSelectedDesktopCount);
   });
+
+  if (desktopSplitApproval) {
+    desktopSplitApproval.addEventListener("change", syncDesktopSplitApproval);
+  }
 
   if (applyDesktopSelectionBtn) {
     applyDesktopSelectionBtn.addEventListener("click", function () {
@@ -1344,6 +1400,7 @@ if (hasPersistentUpload) {
     syncHiddenSelectedInputs();
     updateSelectedCount();
   } else if (hasDesktopPickerState) {
+    syncDesktopSplitApproval();
     syncHiddenSelectedDesktopInputs();
     updateSelectedDesktopCount();
   } else {

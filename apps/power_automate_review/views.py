@@ -279,11 +279,16 @@ def _render_upload_with_desktop_picker(
     selected_ids: list[str] | None = None,
     picker_error: str | None = None,
     desktop_ready_message: str | None = None,
+    desktop_preprocess_summary: dict | None = None,
     uploaded_file_name: str = "",
     uploaded_file_size: int = 0,
 ):
     if selected_ids is None:
-        selected_ids = [item["id"] for item in candidates]
+        selected_ids = [
+            item["id"]
+            for item in candidates
+            if not item.get("analysis_blocked")
+        ]
 
     return render(
         request,
@@ -301,6 +306,7 @@ def _render_upload_with_desktop_picker(
             "selected_desktop_count": len(selected_ids),
             "desktop_picker_error": picker_error,
             "desktop_ready_message": desktop_ready_message,
+            "desktop_preprocess_summary": desktop_preprocess_summary or {},
             "desktop_uploaded_file_name": uploaded_file_name,
             "desktop_uploaded_file_size": uploaded_file_size,
         },
@@ -406,6 +412,44 @@ def _append_usage_calls(
         aggregate_calls.append(normalized_call)
 
 
+def _build_split_analysis_items(item: dict) -> list[dict]:
+    """
+    Build virtual analysis items for a blocked Desktop TXT split into parts.
+
+    The UI must explicitly approve split mode before these virtual items are
+    used. The original heavy TXT is not sent to AI in normal mode.
+    """
+    paths = item.get("split_analysis_paths") or []
+    if not paths:
+        return []
+
+    total_parts = len(paths)
+    source_file_name = (
+        item.get("source_file_name")
+        or item.get("display_name")
+        or "Desktop TXT"
+    )
+
+    split_items: list[dict] = []
+    for index, part_path in enumerate(paths, start=1):
+        split_items.append(
+            {
+                **item,
+                "id": f"{item.get('id')}:part:{index}",
+                "full_path": part_path,
+                "analysis_path": part_path,
+                "analysis_blocked": False,
+                "is_split_part": True,
+                "split_parent_source_file_name": source_file_name,
+                "source_file_name": (
+                    f"{source_file_name} [part {index}/{total_parts}]"
+                ),
+            }
+        )
+
+    return split_items
+
+
 def upload_view(request):
     platform = (
         request.POST.get("platform")
@@ -481,6 +525,10 @@ def upload_view(request):
                     )
 
                 candidates = source_info["candidates"]
+                desktop_preprocess_summary = source_info.get(
+                    "preprocess_summary",
+                    {},
+                )
                 uploaded_file_name = source_info["source_name"]
                 uploaded_file_size = source_info["source_size"]
 
@@ -491,6 +539,7 @@ def upload_view(request):
                     "source_root": source_info["source_root"],
                     "source_kind": source_info["source_kind"],
                     "candidates": candidates,
+                    "desktop_preprocess_summary": desktop_preprocess_summary,
                     "uploaded_file_name": uploaded_file_name,
                     "uploaded_file_size": uploaded_file_size,
                 }
@@ -504,7 +553,9 @@ def upload_view(request):
                     selected_ids=[
                         item["id"]
                         for item in candidates
+                        if not item.get("analysis_blocked")
                     ],
+                    desktop_preprocess_summary=desktop_preprocess_summary,
                     uploaded_file_name=uploaded_file_name,
                     uploaded_file_size=uploaded_file_size,
                 )
@@ -664,7 +715,6 @@ def select_jsons_view(request, pick_id: str):
 
     uploaded_file_name = data.get("uploaded_file_name", "")
     uploaded_file_size = data.get("uploaded_file_size", 0)
-
     if request.method != "POST":
         return _render_upload_with_picker(
             request,
@@ -1012,6 +1062,7 @@ def select_desktop_files_view(request, pick_id: str):
 
     uploaded_file_name = data.get("uploaded_file_name", "")
     uploaded_file_size = data.get("uploaded_file_size", 0)
+    desktop_preprocess_summary = data.get("desktop_preprocess_summary", {})
 
     if request.method != "POST":
         return _render_upload_with_desktop_picker(
@@ -1025,12 +1076,18 @@ def select_desktop_files_view(request, pick_id: str):
             pick_id=pick_id,
             project_id=project_id,
             candidates=candidates,
-            selected_ids=[item["id"] for item in candidates],
+            selected_ids=[
+                item["id"]
+                for item in candidates
+                if not item.get("analysis_blocked")
+            ],
+            desktop_preprocess_summary=desktop_preprocess_summary,
             uploaded_file_name=uploaded_file_name,
             uploaded_file_size=uploaded_file_size,
         )
 
     selected_ids = request.POST.getlist("selected_desktop_files")
+    split_mode_approved = request.POST.get("desktop_split_approved") == "1"
 
     if not selected_ids:
         return _render_upload_with_desktop_picker(
@@ -1046,6 +1103,7 @@ def select_desktop_files_view(request, pick_id: str):
             candidates=candidates,
             selected_ids=[],
             picker_error="Select at least one subflow to continue.",
+            desktop_preprocess_summary=desktop_preprocess_summary,
             uploaded_file_name=uploaded_file_name,
             uploaded_file_size=uploaded_file_size,
         )
@@ -1074,14 +1132,78 @@ def select_desktop_files_view(request, pick_id: str):
                 "The selected subflows are no longer valid. "
                 "Please upload the Desktop source again."
             ),
+            desktop_preprocess_summary=desktop_preprocess_summary,
             uploaded_file_name=uploaded_file_name,
             uploaded_file_size=uploaded_file_size,
         )
+
+    blocked_items = [
+        item
+        for item in selected_items
+        if item.get("analysis_blocked")
+    ]
+    normal_selected_items = [
+        item
+        for item in selected_items
+        if not item.get("analysis_blocked")
+    ]
 
     normalized_reviews: list[dict] = []
     processed_txt_paths: list[str] = []
     processed_files: list[str] = []
     analysis_errors: list[str] = []
+
+    split_selected_items: list[dict] = []
+    for blocked_item in blocked_items:
+        source_name = (
+            blocked_item.get("source_file_name")
+            or blocked_item.get("display_name")
+            or "Desktop TXT"
+        )
+
+        if split_mode_approved and blocked_item.get("split_available"):
+            parts = _build_split_analysis_items(blocked_item)
+            split_selected_items.extend(parts)
+            analysis_errors.append(
+                "Desktop heavy file scheduled in split mode after cost approval: "
+                f"{source_name} will be analyzed as {len(parts)} separate part(s). "
+                "The parts belong to the same original subflow; the original TXT was not modified."
+            )
+            continue
+
+        analysis_errors.append(
+            "Desktop file skipped to prevent high AI cost: "
+            f"{source_name} is still too large after automatic cleanup. "
+            "Analyze the remaining files first. If this file is mandatory, "
+            "upload it separately and approve split-mode analysis, or increase the approved budget."
+        )
+
+    selected_items = normal_selected_items + split_selected_items
+
+    if not selected_items:
+        error_message = (
+            analysis_errors[0]
+            if analysis_errors
+            else "No selected Desktop TXT could be analyzed."
+        )
+
+        return _render_upload_with_desktop_picker(
+            request,
+            form=UploadSolutionZipForm(
+                initial={
+                    "platform": platform,
+                    "project_id": project_id,
+                }
+            ),
+            pick_id=pick_id,
+            project_id=project_id,
+            candidates=candidates,
+            selected_ids=[],
+            picker_error=error_message,
+            desktop_preprocess_summary=desktop_preprocess_summary,
+            uploaded_file_name=uploaded_file_name,
+            uploaded_file_size=uploaded_file_size,
+        )
 
     aggregate_usage: dict = {}
     aggregate_usage_calls: list[dict] = []
@@ -1110,8 +1232,8 @@ def select_desktop_files_view(request, pick_id: str):
         analysis_budget = None
 
     for item_index, item in enumerate(selected_items, start=1):
-        txt_path = item["full_path"]
-        txt_name = Path(txt_path).name
+        txt_path = item.get("analysis_path") or item["full_path"]
+        txt_name = item.get("source_file_name") or Path(txt_path).name
 
         if (
             analysis_budget is not None
@@ -1214,6 +1336,7 @@ def select_desktop_files_view(request, pick_id: str):
             candidates=candidates,
             selected_ids=selected_ids,
             picker_error=error_message,
+            desktop_preprocess_summary=desktop_preprocess_summary,
             uploaded_file_name=uploaded_file_name,
             uploaded_file_size=uploaded_file_size,
         )
