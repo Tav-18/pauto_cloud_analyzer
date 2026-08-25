@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from typing import Any
 
@@ -55,13 +56,91 @@ def _row_to_dict(columns: list[str], row: list[Any]) -> dict[str, Any]:
 
 def _clean_visible_name(value: str) -> str:
     """
-    Convierte nombres técnicos a algo más visible:
-    - reemplaza guiones bajos por espacios
-    - limpia espacios repetidos
+    Convierte nombres técnicos de Cloud a algo más visible.
+
+    Nota importante para Desktop:
+    esta función puede reemplazar guiones bajos por espacios, por eso NO debe
+    usarse para rutas PAD ya formateadas como "Copia_de_Main / Acción".
     """
     text = _safe_str(value).replace("_", " ")
     text = re.sub(r"\s+", " ", text).strip()
     return text
+
+
+def _clean_location_text(value: str) -> str:
+    """
+    Limpia espacios de rutas visibles sin humanizar nombres PAD.
+
+    Conserva guiones bajos porque nombres como Copia_de_Main, Excel_PasteData
+    o MasSeguros_ValidarDatosPortal deben quedar exactamente como vienen en
+    FUNCTION.
+    """
+    text = _safe_str(value)
+    if not text:
+        return ""
+
+    text = re.sub(r"\s*/\s*", " / ", text)
+    text = re.sub(r"\s*>\s*", " > ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def _location_compare_key(value: str) -> str:
+    """
+    Normaliza solo para comparar segmentos equivalentes.
+
+    Ejemplo:
+    Copia_de_Main, Copia de Main y Copia-Main se consideran iguales para
+    eliminar duplicados, pero el texto final conserva el nombre real del flow.
+    """
+    text = unicodedata.normalize("NFKD", _safe_str(value))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _dedupe_flow_from_location(value: str, *, flow: str) -> str:
+    """
+    Elimina duplicados humanizados del nombre del flujo en rutas PAD.
+
+    Ejemplo:
+    Copia_de_Main / Copia de Main / Obtener archivos
+    => Copia_de_Main / Obtener archivos
+    """
+    text = _clean_location_text(value)
+    flow_name = _safe_str(flow)
+
+    if not text or not flow_name:
+        return text
+
+    flow_key = _location_compare_key(flow_name)
+    if not flow_key:
+        return text
+
+    if "/" in text:
+        separator = " / "
+        parts = [part.strip() for part in re.split(r"\s*/\s*", text) if part.strip()]
+    elif ">" in text:
+        separator = " > "
+        parts = [part.strip() for part in re.split(r"\s*>\s*", text) if part.strip()]
+    else:
+        return text
+
+    if not parts:
+        return text
+
+    cleaned_parts: list[str] = []
+    flow_was_added = False
+
+    for part in parts:
+        if _location_compare_key(part) == flow_key:
+            if not flow_was_added:
+                cleaned_parts.append(flow_name)
+                flow_was_added = True
+            continue
+
+        cleaned_parts.append(part)
+
+    return separator.join(cleaned_parts)
 
 
 def _normalize_internal_path(flow: str, internal_path: str, target: str) -> str:
@@ -75,9 +154,11 @@ def _normalize_internal_path(flow: str, internal_path: str, target: str) -> str:
     raw_internal = _safe_str(internal_path)
     raw_target = _safe_str(target)
 
-    # Si el internal_path ya viene legible tipo "Flow / Activity", respetarlo
-    if raw_internal and " / " in raw_internal and raw_internal.startswith(flow):
-        return raw_internal
+    # Si el internal_path ya viene legible tipo "Flow / Activity", limpiarlo
+    # sin humanizar nombres y eliminando duplicados tipo:
+    # Flow / Flow humanizado / Activity.
+    if raw_internal and ("/" in raw_internal or ">" in raw_internal):
+        return _dedupe_flow_from_location(raw_internal, flow=flow)
 
     # Si parece ruta técnica de parameters
     if "parameters." in raw_internal.lower():
@@ -98,16 +179,20 @@ def _normalize_internal_path(flow: str, internal_path: str, target: str) -> str:
         if flow and parts:
             return f"{flow} / " + " / ".join(parts)
 
-    # Si no hay internal_path técnico usable, usar Flow / Target
-    clean_target = _clean_visible_name(raw_target)
+    # Si no hay internal_path técnico usable, usar Flow / Target sin humanizar
+    # nombres PAD.
+    clean_target = _clean_location_text(raw_target)
     if flow and clean_target:
-        return f"{flow} / {clean_target}"
+        return _dedupe_flow_from_location(
+            f"{flow} / {clean_target}",
+            flow=flow,
+        )
     if flow:
         return flow
     return clean_target
 
 
-def _normalize_target(target: str, internal_path: str) -> str:
+def _normalize_target(target: str, internal_path: str, flow: str = "") -> str:
     """
     Target corto = elemento puntual:
     - actividad
@@ -118,7 +203,9 @@ def _normalize_target(target: str, internal_path: str) -> str:
     raw_internal = _safe_str(internal_path)
 
     if raw_target:
-        return _clean_visible_name(raw_target)
+        if "/" in raw_target or ">" in raw_target:
+            return _dedupe_flow_from_location(raw_target, flow=flow)
+        return _clean_location_text(raw_target)
 
     if "parameters." in raw_internal.lower():
         after = raw_internal.split("parameters.", 1)[1]
@@ -135,7 +222,7 @@ def _normalize_target(target: str, internal_path: str) -> str:
         if parts:
             return _clean_visible_name(parts[-1])
 
-    return _clean_visible_name(raw_internal)
+    return _clean_location_text(raw_internal)
 
 
 def normalize_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -180,6 +267,7 @@ def normalize_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
         normalized_target = _normalize_target(
             target=raw_target,
             internal_path=raw_internal_path,
+            flow=flow,
         )
 
         impact_area = _safe_str(mapped.get("Impact Area"))

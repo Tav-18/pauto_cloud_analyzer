@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections import defaultdict
 from typing import Any
 
@@ -98,15 +100,73 @@ def _clean_text(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _location_compare_key(value: str) -> str:
+    text = unicodedata.normalize("NFKD", _clean_text(value))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _dedupe_flow_from_path(value: Any, *, flow: str) -> str:
+    text = _clean_text(value)
+    flow_name = _clean_text(flow)
+
+    if not text or not flow_name:
+        return text
+
+    flow_key = _location_compare_key(flow_name)
+    if not flow_key:
+        return text
+
+    if "/" in text:
+        separator = " / "
+        parts = [part.strip() for part in re.split(r"\s*/\s*", text) if part.strip()]
+    elif ">" in text:
+        separator = " > "
+        parts = [part.strip() for part in re.split(r"\s*>\s*", text) if part.strip()]
+    else:
+        return text
+
+    cleaned_parts: list[str] = []
+    flow_was_added = False
+
+    for part in parts:
+        if _location_compare_key(part) == flow_key:
+            if not flow_was_added:
+                cleaned_parts.append(flow_name)
+                flow_was_added = True
+            continue
+        cleaned_parts.append(part)
+
+    return separator.join(cleaned_parts)
+
+
 def _flow_name(finding: dict[str, Any]) -> str:
     return _clean_text(finding.get("flow_name"))
 
 
 def _short_target(finding: dict[str, Any]) -> str:
-    return _clean_text(finding.get("target_pretty") or finding.get("target"))
+    flow = _flow_name(finding)
+    value = _clean_text(finding.get("target_pretty") or finding.get("target"))
+    return _dedupe_flow_from_path(value, flow=flow)
+
+
+def _internal_path(finding: dict[str, Any]) -> str:
+    flow = _flow_name(finding)
+    value = _clean_text(finding.get("internal_path"))
+    return _dedupe_flow_from_path(value, flow=flow)
 
 
 def _flow_activity_path(finding: dict[str, Any]) -> str:
+    """
+    Fallback only.
+
+    Internal Path should come from the normalized AI/location value. This
+    fallback is kept only for legacy findings that do not include internal_path.
+    """
+    internal_path = _internal_path(finding)
+    if internal_path:
+        return internal_path
+
     flow = _flow_name(finding)
     short_target = _short_target(finding)
 
@@ -153,14 +213,14 @@ def _azure_rows(findings: list[dict[str, Any]]) -> list[list[Any]]:
         key = (title, impact_area, suggestion)
         item = grouped[key]
 
+        internal_path = _flow_activity_path(finding)
         short_target = _short_target(finding)
-        flow_activity = _flow_activity_path(finding)
 
-        if short_target and short_target not in item["internal_paths"]:
-            item["internal_paths"].append(short_target)
+        if internal_path and internal_path not in item["internal_paths"]:
+            item["internal_paths"].append(internal_path)
 
-        if flow_activity and flow_activity not in item["targets"]:
-            item["targets"].append(flow_activity)
+        if short_target and short_target not in item["targets"]:
+            item["targets"].append(short_target)
 
         item["count"] += int(finding.get("repeat_count", 1) or 1)
 

@@ -6,6 +6,7 @@ import re
 import shutil
 import tempfile
 import time
+import unicodedata
 import uuid
 from collections import Counter
 from decimal import Decimal, InvalidOperation
@@ -412,43 +413,136 @@ def _append_usage_calls(
         aggregate_calls.append(normalized_call)
 
 
-def _build_split_analysis_items(item: dict) -> list[dict]:
-    """
-    Build virtual analysis items for a blocked Desktop TXT split into parts.
 
-    The UI must explicitly approve split mode before these virtual items are
-    used. The original heavy TXT is not sent to AI in normal mode.
-    """
-    paths = item.get("split_analysis_paths") or []
-    if not paths:
-        return []
-
-    total_parts = len(paths)
-    source_file_name = (
-        item.get("source_file_name")
-        or item.get("display_name")
-        or "Desktop TXT"
+def _normalize_location_segment(value: str) -> str:
+    """Normalize a PAD path segment only for duplicate-flow comparison."""
+    raw_text = str(value or "")
+    normalized = unicodedata.normalize("NFKD", raw_text)
+    without_accents = "".join(
+        char
+        for char in normalized
+        if not unicodedata.combining(char)
     )
 
-    split_items: list[dict] = []
-    for index, part_path in enumerate(paths, start=1):
-        split_items.append(
-            {
-                **item,
-                "id": f"{item.get('id')}:part:{index}",
-                "full_path": part_path,
-                "analysis_path": part_path,
-                "analysis_blocked": False,
-                "is_split_part": True,
-                "split_parent_source_file_name": source_file_name,
-                "source_file_name": (
-                    f"{source_file_name} [part {index}/{total_parts}]"
-                ),
-            }
-        )
+    return re.sub(
+        r"[^a-z0-9]",
+        "",
+        without_accents.lower(),
+    )
 
-    return split_items
 
+def _clean_duplicate_flow_segment(
+    value: str,
+    *,
+    flow_name: str,
+) -> str:
+    """
+    Remove accidental humanized duplicates of the flow name from PAD locations.
+
+    Example:
+    Copia_de_Main / Copia de Main / Obtener archivos en carpeta
+    becomes:
+    Copia_de_Main / Obtener archivos en carpeta
+    """
+    text_value = str(value or "").strip()
+    flow_value = str(flow_name or "").strip()
+
+    if not text_value or not flow_value:
+        return text_value
+
+    flow_key = _normalize_location_segment(flow_value)
+    if not flow_key:
+        return text_value
+
+    if " / " in text_value or "/" in text_value:
+        parts = [part.strip() for part in re.split(r"\s*/\s*", text_value)]
+        separator = " / "
+    elif " > " in text_value or ">" in text_value:
+        parts = [part.strip() for part in re.split(r"\s*>\s*", text_value)]
+        separator = " > "
+    else:
+        return text_value
+
+    parts = [part for part in parts if part]
+    if not parts:
+        return text_value
+
+    cleaned_parts = [parts[0]]
+
+    for part in parts[1:]:
+        if _normalize_location_segment(part) == flow_key:
+            continue
+        cleaned_parts.append(part)
+
+    return separator.join(cleaned_parts)
+
+
+def _sanitize_desktop_review_json_locations(review_json: dict) -> dict:
+    """
+    Deterministic safety net for location formatting before normalization/export.
+
+    Claude can occasionally add a humanized flow segment. This function removes
+    it from Internal Path and Target without changing the original TXT or the
+    actual finding.
+    """
+    if not isinstance(review_json, dict):
+        return review_json
+
+    columns = review_json.get("detail_columns") or []
+    rows = review_json.get("detail_rows") or []
+
+    if not isinstance(columns, list) or not isinstance(rows, list):
+        return review_json
+
+    def column_index(name: str) -> int | None:
+        try:
+            return columns.index(name)
+        except ValueError:
+            return None
+
+    flow_idx = column_index("Flow")
+    internal_path_idx = column_index("Internal Path")
+    target_idx = column_index("Target")
+
+    if flow_idx is None:
+        return review_json
+
+    for row in rows:
+        if isinstance(row, list):
+            if flow_idx >= len(row):
+                continue
+
+            flow_name = row[flow_idx]
+
+            for idx in (internal_path_idx, target_idx):
+                if idx is None or idx >= len(row):
+                    continue
+
+                row[idx] = _clean_duplicate_flow_segment(
+                    row[idx],
+                    flow_name=flow_name,
+                )
+
+        elif isinstance(row, dict):
+            flow_name = row.get("Flow") or row.get("flow") or row.get("flow_name")
+
+            for key in (
+                "Internal Path",
+                "internal_path",
+                "Target",
+                "target",
+                "target_pretty",
+                "target_key",
+            ):
+                if key not in row:
+                    continue
+
+                row[key] = _clean_duplicate_flow_segment(
+                    row[key],
+                    flow_name=flow_name,
+                )
+
+    return review_json
 
 def upload_view(request):
     platform = (
@@ -1087,7 +1181,6 @@ def select_desktop_files_view(request, pick_id: str):
         )
 
     selected_ids = request.POST.getlist("selected_desktop_files")
-    split_mode_approved = request.POST.get("desktop_split_approved") == "1"
 
     if not selected_ids:
         return _render_upload_with_desktop_picker(
@@ -1142,7 +1235,7 @@ def select_desktop_files_view(request, pick_id: str):
         for item in selected_items
         if item.get("analysis_blocked")
     ]
-    normal_selected_items = [
+    selected_items = [
         item
         for item in selected_items
         if not item.get("analysis_blocked")
@@ -1153,32 +1246,13 @@ def select_desktop_files_view(request, pick_id: str):
     processed_files: list[str] = []
     analysis_errors: list[str] = []
 
-    split_selected_items: list[dict] = []
     for blocked_item in blocked_items:
-        source_name = (
-            blocked_item.get("source_file_name")
-            or blocked_item.get("display_name")
-            or "Desktop TXT"
-        )
-
-        if split_mode_approved and blocked_item.get("split_available"):
-            parts = _build_split_analysis_items(blocked_item)
-            split_selected_items.extend(parts)
-            analysis_errors.append(
-                "Desktop heavy file scheduled in split mode after cost approval: "
-                f"{source_name} will be analyzed as {len(parts)} separate part(s). "
-                "The parts belong to the same original subflow; the original TXT was not modified."
-            )
-            continue
-
         analysis_errors.append(
             "Desktop file skipped to prevent high AI cost: "
-            f"{source_name} is still too large after automatic cleanup. "
-            "Analyze the remaining files first. If this file is mandatory, "
-            "upload it separately and approve split-mode analysis, or increase the approved budget."
+            f"{blocked_item.get('source_file_name') or blocked_item.get('display_name')} "
+            "is still too large after automatic cleanup. "
+            "Analyze the remaining files first or split this subflow manually."
         )
-
-    selected_items = normal_selected_items + split_selected_items
 
     if not selected_items:
         error_message = (
@@ -1251,8 +1325,11 @@ def select_desktop_files_view(request, pick_id: str):
                 txt_files=[txt_path],
                 project_id=project_id,
             )
-            normalized_review = normalize_review_payload(
+            desktop_review_json = _sanitize_desktop_review_json_locations(
                 claude_result["review_json"]
+            )
+            normalized_review = normalize_review_payload(
+                desktop_review_json
             )
         except ClaudeReviewError as exc:
             analysis_errors.append(
