@@ -28,6 +28,164 @@ def _safe_str(value: Any) -> str:
     return str(value).strip()
 
 
+ALLOWED_IMPACT_AREAS = {
+    "C - Hard Code",
+    "M - Parametrizable",
+    "L - Comentarios",
+    "M - Descripciones",
+    "M - Requerimientos",
+    "C - Manejo de errores",
+    "L - Uso de bloques",
+    "L - Condición If",
+    "L - Idioma",
+    "L - Nombre de Variables",
+    "L - Nombre de Argumentos",
+    "L - Nombre Módulos",
+    "M - Anidaciones",
+    "C - Uso de Logs",
+    "E - Variable Innecesaria",
+    "E - Actividades por App",
+    "E - Simulate / Send",
+    "M - Inhabilitado",
+    "C - Valor Inicial",
+    "E - Uso de esperas",
+    "L - Nombre de Actividades",
+    "L - Nombre y Descripcion",
+    "C - Excepciones",
+    "C - Try catch",
+    "C - Selector confiable",
+    "E - Actividades de Interacción",
+    "E - Uso de Framework",
+    "C - Movimiento en pantalla",
+    "Otros",
+}
+
+
+def _canonical_key(value: Any) -> str:
+    text = _safe_str(value)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(
+        char
+        for char in text
+        if not unicodedata.combining(char)
+    )
+    text = text.replace("*", "")
+    text = re.sub(r"[^a-zA-Z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+IMPACT_AREA_ALIASES = {
+    _canonical_key("C - Hardcode"): "C - Hard Code",
+    _canonical_key("C - Hard Code"): "C - Hard Code",
+    _canonical_key("M - Parametrizable"): "M - Parametrizable",
+    _canonical_key("T - Trazabilidad"): "M - Requerimientos",
+    _canonical_key("M - Requerimientos"): "M - Requerimientos",
+    _canonical_key("L - Comentarios"): "L - Comentarios",
+    _canonical_key("M - Descripciones"): "M - Descripciones",
+    _canonical_key("L - Legibilidad"): "M - Anidaciones",
+    _canonical_key("L - Escritura"): "L - Idioma",
+    _canonical_key("L - Nomenclatura"): "L - Nombre de Variables",
+    _canonical_key("Nombre de Variables"): "L - Nombre de Variables",
+    _canonical_key("Nombre de Argumentos"): "L - Nombre de Argumentos",
+    _canonical_key("Nombre Módulos"): "L - Nombre Módulos",
+    _canonical_key("M - Mantenibilidad"): "M - Inhabilitado",
+    _canonical_key("C - Manejo de errores"): "C - Manejo de errores",
+    _canonical_key("C - Uso de Logs"): "C - Uso de Logs",
+    _canonical_key("M - Inhabilitado"): "M - Inhabilitado",
+    _canonical_key("E - Variable Innecesaria"): "E - Variable Innecesaria",
+    _canonical_key("E - Uso de esperas"): "E - Uso de esperas",
+    _canonical_key("E - Simulate / Send"): "E - Simulate / Send",
+    _canonical_key("C - Valor Inicial"): "C - Valor Inicial",
+    _canonical_key("L - Uso de bloques"): "L - Uso de bloques",
+    _canonical_key("L - Condición If"): "L - Condición If",
+}
+
+
+RULE_IMPACT_AREA_MAP = {
+    _canonical_key("Hardcode"): "C - Hard Code",
+    _canonical_key("Hard Code"): "C - Hard Code",
+    _canonical_key("Parametrizable"): "M - Parametrizable",
+    _canonical_key("Comentarios descriptivos"): "L - Comentarios",
+    _canonical_key("Descripciones de flujos"): "M - Descripciones",
+    _canonical_key("Id de requerimiento"): "M - Requerimientos",
+    _canonical_key("Propiedad Al producirse error"): "C - Manejo de errores",
+    _canonical_key("Manejo de errores"): "C - Manejo de errores",
+    _canonical_key("Acción de error en bloque vacía"): "C - Manejo de errores",
+    _canonical_key("Uso de Región"): "L - Uso de bloques",
+    _canonical_key("Condición IF"): "L - Condición If",
+    _canonical_key("Condición If incompleta"): "L - Condición If",
+    _canonical_key("Recomendaciones de escritura"): "L - Idioma",
+    _canonical_key("Nomenclatura de variables"): "L - Nombre de Variables",
+    _canonical_key("Nombre de Variables"): "L - Nombre de Variables",
+    _canonical_key("Prefijos variables / parámetros"): "L - Nombre de Argumentos",
+    _canonical_key("Nombre de Argumentos"): "L - Nombre de Argumentos",
+    _canonical_key("If anidados"): "M - Anidaciones",
+    _canonical_key("Límite de acciones por subflujo"): "M - Anidaciones",
+    _canonical_key("Mensajes de registro"): "C - Uso de Logs",
+    _canonical_key("Nomenclatura para Flujos y Subflujos"): "L - Nombre Módulos",
+    _canonical_key("Nomenclatura de flujos"): "L - Nombre Módulos",
+    _canonical_key("Nombre Módulos"): "L - Nombre Módulos",
+    _canonical_key("Variables sin utilizar"): "E - Variable Innecesaria",
+    _canonical_key("Variables sin usar"): "E - Variable Innecesaria",
+    _canonical_key("Envío de Correos"): "E - Actividades por App",
+    _canonical_key("Actividades UI"): "E - Simulate / Send",
+    _canonical_key("Contenido sin uso y/o inhabilitado"): "M - Inhabilitado",
+    _canonical_key("Valores predeterminados de variables de entrada"): "C - Valor Inicial",
+    _canonical_key("Retraso"): "E - Uso de esperas",
+    _canonical_key("Retrasos"): "E - Uso de esperas",
+    _canonical_key("Retrasos (Delay y Wait)"): "E - Uso de esperas",
+}
+
+
+def _normalize_impact_area(value: Any) -> str:
+    text = _safe_str(value)
+    text = text.replace("*", "")
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s*-\s*", " - ", text, count=1)
+
+    if text in ALLOWED_IMPACT_AREAS:
+        return text
+
+    return IMPACT_AREA_ALIASES.get(
+        _canonical_key(text),
+        text,
+    )
+
+
+GENERIC_OR_OLD_IMPACT_KEYS = {
+    _canonical_key("M - Mantenibilidad"),
+    _canonical_key("T - Trazabilidad"),
+    _canonical_key("L - Legibilidad"),
+    _canonical_key("L - Escritura"),
+    _canonical_key("L - Nomenclatura"),
+}
+
+
+def _impact_area_for_rule(rule_name: str, impact_area: Any) -> str:
+    normalized_area = _normalize_impact_area(impact_area)
+    expected_area = RULE_IMPACT_AREA_MAP.get(_canonical_key(rule_name))
+
+    if not expected_area:
+        return normalized_area
+
+    if (
+        not normalized_area
+        or normalized_area not in ALLOWED_IMPACT_AREAS
+        or _canonical_key(impact_area) in GENERIC_OR_OLD_IMPACT_KEYS
+    ):
+        return expected_area
+
+    if normalized_area in {"M - Inhabilitado", "M - Requerimientos"} and expected_area != normalized_area:
+        original_key = _canonical_key(impact_area)
+        if original_key in {
+            _canonical_key("M - Mantenibilidad"),
+            _canonical_key("T - Trazabilidad"),
+        }:
+            return expected_area
+
+    return normalized_area
+
+
 def _severity_to_int(severity: str) -> int:
     match = re.search(r"(\d+)", severity or "")
     if not match:
@@ -56,88 +214,87 @@ def _row_to_dict(columns: list[str], row: list[Any]) -> dict[str, Any]:
 
 def _clean_visible_name(value: str) -> str:
     """
-    Convierte nombres técnicos de Cloud a algo más visible.
+    Limpia espacios sin humanizar nombres técnicos.
 
-    Nota importante para Desktop:
-    esta función puede reemplazar guiones bajos por espacios, por eso NO debe
-    usarse para rutas PAD ya formateadas como "Copia_de_Main / Acción".
+    En Desktop, nombres como Copia_de_Main, Excel_PasteData o
+    General_DoBaseCruce deben conservar el guion bajo porque son el nombre real
+    visible en PAD y se usan para ubicar el hallazgo.
     """
-    text = _safe_str(value).replace("_", " ")
+    text = _safe_str(value)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
-def _clean_location_text(value: str) -> str:
-    """
-    Limpia espacios de rutas visibles sin humanizar nombres PAD.
+def _normalize_location_segment(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", _safe_str(value))
+    normalized = "".join(
+        char
+        for char in normalized
+        if not unicodedata.combining(char)
+    )
+    return re.sub(r"[^a-z0-9]", "", normalized.lower())
 
-    Conserva guiones bajos porque nombres como Copia_de_Main, Excel_PasteData
-    o MasSeguros_ValidarDatosPortal deben quedar exactamente como vienen en
-    FUNCTION.
+
+def _split_location(value: str) -> tuple[list[str], str | None]:
+    text = _safe_str(value)
+
+    if " / " in text or "/" in text:
+        return [
+            part.strip()
+            for part in re.split(r"\s*/\s*", text)
+            if part.strip()
+        ], " / "
+
+    if " > " in text or ">" in text:
+        return [
+            part.strip()
+            for part in re.split(r"\s*>\s*", text)
+            if part.strip()
+        ], " > "
+
+    return [text] if text else [], None
+
+
+def _clean_duplicate_flow_segment(
+    value: str,
+    *,
+    flow_name: str,
+    ensure_flow_prefix: bool = False,
+) -> str:
+    """
+    Evita rutas como:
+    Copia_de_Main / Copia de Main / Mover archivos
+
+    La comparación ignora espacios, guiones, guion bajo, acentos y mayúsculas,
+    pero la salida conserva el Flow real del TXT.
     """
     text = _safe_str(value)
-    if not text:
-        return ""
-
-    text = re.sub(r"\s*/\s*", " / ", text)
-    text = re.sub(r"\s*>\s*", " > ", text)
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
-
-
-def _location_compare_key(value: str) -> str:
-    """
-    Normaliza solo para comparar segmentos equivalentes.
-
-    Ejemplo:
-    Copia_de_Main, Copia de Main y Copia-Main se consideran iguales para
-    eliminar duplicados, pero el texto final conserva el nombre real del flow.
-    """
-    text = unicodedata.normalize("NFKD", _safe_str(value))
-    text = "".join(char for char in text if not unicodedata.combining(char))
-    return re.sub(r"[^a-z0-9]", "", text.lower())
-
-
-def _dedupe_flow_from_location(value: str, *, flow: str) -> str:
-    """
-    Elimina duplicados humanizados del nombre del flujo en rutas PAD.
-
-    Ejemplo:
-    Copia_de_Main / Copia de Main / Obtener archivos
-    => Copia_de_Main / Obtener archivos
-    """
-    text = _clean_location_text(value)
-    flow_name = _safe_str(flow)
-
-    if not text or not flow_name:
+    flow = _safe_str(flow_name)
+    if not text or not flow:
         return text
 
-    flow_key = _location_compare_key(flow_name)
+    parts, separator = _split_location(text)
+    if not separator or not parts:
+        return text
+
+    flow_key = _normalize_location_segment(flow)
     if not flow_key:
         return text
 
-    if "/" in text:
-        separator = " / "
-        parts = [part.strip() for part in re.split(r"\s*/\s*", text) if part.strip()]
-    elif ">" in text:
-        separator = " > "
-        parts = [part.strip() for part in re.split(r"\s*>\s*", text) if part.strip()]
-    else:
-        return text
-
-    if not parts:
-        return text
-
     cleaned_parts: list[str] = []
-    flow_was_added = False
 
-    for part in parts:
-        if _location_compare_key(part) == flow_key:
-            if not flow_was_added:
-                cleaned_parts.append(flow_name)
-                flow_was_added = True
+    first_key = _normalize_location_segment(parts[0])
+    if first_key == flow_key:
+        cleaned_parts.append(flow)
+    elif ensure_flow_prefix:
+        cleaned_parts.append(flow)
+        cleaned_parts.append(parts[0])
+    else:
+        cleaned_parts.append(parts[0])
+
+    for part in parts[1:]:
+        if _normalize_location_segment(part) == flow_key:
             continue
-
         cleaned_parts.append(part)
 
     return separator.join(cleaned_parts)
@@ -154,11 +311,14 @@ def _normalize_internal_path(flow: str, internal_path: str, target: str) -> str:
     raw_internal = _safe_str(internal_path)
     raw_target = _safe_str(target)
 
-    # Si el internal_path ya viene legible tipo "Flow / Activity", limpiarlo
-    # sin humanizar nombres y eliminando duplicados tipo:
-    # Flow / Flow humanizado / Activity.
-    if raw_internal and ("/" in raw_internal or ">" in raw_internal):
-        return _dedupe_flow_from_location(raw_internal, flow=flow)
+    # Si el internal_path ya viene legible tipo "Flow / Activity", conservarlo
+    # pero quitando duplicados humanizados del Flow.
+    if raw_internal and " / " in raw_internal:
+        return _clean_duplicate_flow_segment(
+            raw_internal,
+            flow_name=flow,
+            ensure_flow_prefix=True,
+        )
 
     # Si parece ruta técnica de parameters
     if "parameters." in raw_internal.lower():
@@ -168,7 +328,11 @@ def _normalize_internal_path(flow: str, internal_path: str, target: str) -> str:
         parts = [p for p in after.split(".") if p]
         parts = [_clean_visible_name(p) for p in parts]
         if flow and parts:
-            return f"{flow} / Parameters / " + " / ".join(parts)
+            return _clean_duplicate_flow_segment(
+                f"{flow} / Parameters / " + " / ".join(parts),
+                flow_name=flow,
+                ensure_flow_prefix=True,
+            )
 
     # Si parece ruta técnica de actions
     if "actions." in raw_internal.lower():
@@ -177,15 +341,19 @@ def _normalize_internal_path(flow: str, internal_path: str, target: str) -> str:
         parts = [segment.split(".inputs")[0].split(".runAfter")[0] for segment in parts]
         parts = [_clean_visible_name(p) for p in parts if p]
         if flow and parts:
-            return f"{flow} / " + " / ".join(parts)
+            return _clean_duplicate_flow_segment(
+                f"{flow} / " + " / ".join(parts),
+                flow_name=flow,
+                ensure_flow_prefix=True,
+            )
 
-    # Si no hay internal_path técnico usable, usar Flow / Target sin humanizar
-    # nombres PAD.
-    clean_target = _clean_location_text(raw_target)
+    # Si no hay internal_path técnico usable, usar Flow / Target
+    clean_target = _clean_visible_name(raw_target)
     if flow and clean_target:
-        return _dedupe_flow_from_location(
+        return _clean_duplicate_flow_segment(
             f"{flow} / {clean_target}",
-            flow=flow,
+            flow_name=flow,
+            ensure_flow_prefix=True,
         )
     if flow:
         return flow
@@ -203,9 +371,11 @@ def _normalize_target(target: str, internal_path: str, flow: str = "") -> str:
     raw_internal = _safe_str(internal_path)
 
     if raw_target:
-        if "/" in raw_target or ">" in raw_target:
-            return _dedupe_flow_from_location(raw_target, flow=flow)
-        return _clean_location_text(raw_target)
+        return _clean_duplicate_flow_segment(
+            _clean_visible_name(raw_target),
+            flow_name=flow,
+            ensure_flow_prefix=False,
+        )
 
     if "parameters." in raw_internal.lower():
         after = raw_internal.split("parameters.", 1)[1]
@@ -222,7 +392,7 @@ def _normalize_target(target: str, internal_path: str, flow: str = "") -> str:
         if parts:
             return _clean_visible_name(parts[-1])
 
-    return _clean_location_text(raw_internal)
+    return _clean_visible_name(raw_internal)
 
 
 def normalize_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -270,7 +440,21 @@ def normalize_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
             flow=flow,
         )
 
-        impact_area = _safe_str(mapped.get("Impact Area"))
+        normalized_internal_path = _clean_duplicate_flow_segment(
+            normalized_internal_path,
+            flow_name=flow,
+            ensure_flow_prefix=True,
+        )
+        normalized_target = _clean_duplicate_flow_segment(
+            normalized_target,
+            flow_name=flow,
+            ensure_flow_prefix=False,
+        )
+
+        impact_area = _impact_area_for_rule(
+            rule_name,
+            mapped.get("Impact Area"),
+        )
         finding = _safe_str(mapped.get("Finding"))
         suggestion = _safe_str(mapped.get("Suggestion"))
         manual_review_required = _safe_str(mapped.get("Manual Review Required"))

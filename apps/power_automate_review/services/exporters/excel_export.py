@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from collections import defaultdict
 import re
 import unicodedata
-from collections import defaultdict
 from typing import Any
 
 from openpyxl import Workbook
@@ -100,81 +100,63 @@ def _clean_text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _location_compare_key(value: str) -> str:
-    text = unicodedata.normalize("NFKD", _clean_text(value))
-    text = "".join(char for char in text if not unicodedata.combining(char))
-    return re.sub(r"[^a-z0-9]", "", text.lower())
-
-
-def _dedupe_flow_from_path(value: Any, *, flow: str) -> str:
-    text = _clean_text(value)
-    flow_name = _clean_text(flow)
-
-    if not text or not flow_name:
-        return text
-
-    flow_key = _location_compare_key(flow_name)
-    if not flow_key:
-        return text
-
-    if "/" in text:
-        separator = " / "
-        parts = [part.strip() for part in re.split(r"\s*/\s*", text) if part.strip()]
-    elif ">" in text:
-        separator = " > "
-        parts = [part.strip() for part in re.split(r"\s*>\s*", text) if part.strip()]
-    else:
-        return text
-
-    cleaned_parts: list[str] = []
-    flow_was_added = False
-
-    for part in parts:
-        if _location_compare_key(part) == flow_key:
-            if not flow_was_added:
-                cleaned_parts.append(flow_name)
-                flow_was_added = True
-            continue
-        cleaned_parts.append(part)
-
-    return separator.join(cleaned_parts)
-
-
 def _flow_name(finding: dict[str, Any]) -> str:
     return _clean_text(finding.get("flow_name"))
 
 
 def _short_target(finding: dict[str, Any]) -> str:
-    flow = _flow_name(finding)
-    value = _clean_text(finding.get("target_pretty") or finding.get("target"))
-    return _dedupe_flow_from_path(value, flow=flow)
+    return _clean_text(finding.get("target_pretty") or finding.get("target"))
 
 
 def _internal_path(finding: dict[str, Any]) -> str:
-    flow = _flow_name(finding)
-    value = _clean_text(finding.get("internal_path"))
-    return _dedupe_flow_from_path(value, flow=flow)
+    return _clean_text(finding.get("internal_path"))
+
+
+def _target_path(finding: dict[str, Any]) -> str:
+    return _clean_text(
+        finding.get("target_pretty")
+        or finding.get("target")
+    )
 
 
 def _flow_activity_path(finding: dict[str, Any]) -> str:
     """
-    Fallback only.
-
-    Internal Path should come from the normalized AI/location value. This
-    fallback is kept only for legacy findings that do not include internal_path.
+    Fallback únicamente para resultados antiguos sin internal_path normalizado.
     """
-    internal_path = _internal_path(finding)
-    if internal_path:
-        return internal_path
-
     flow = _flow_name(finding)
-    short_target = _short_target(finding)
+    short_target = _target_path(finding) or _short_target(finding)
 
     if flow and short_target:
         return f"{flow} / {short_target}"
     if flow:
         return flow
     return short_target
+
+
+def _canonical_group_key(value: Any) -> str:
+    text = _clean_text(value)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(
+        char
+        for char in text
+        if not unicodedata.combining(char)
+    )
+    text = text.replace("_", " ")
+    text = re.sub(r"[^a-zA-Z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def _append_unique(values: list[str], seen: set[str], value: Any) -> None:
+    text = _clean_text(value)
+    if not text:
+        return
+
+    key = _canonical_group_key(text)
+    if key in seen:
+        return
+
+    seen.add(key)
+    values.append(text)
 
 
 def _detail_rows(findings: list[dict[str, Any]]) -> list[list[Any]]:
@@ -184,8 +166,8 @@ def _detail_rows(findings: list[dict[str, Any]]) -> list[list[Any]]:
         rows.append(
             [
                 _azure_title(finding),
-                _flow_activity_path(finding),
-                _short_target(finding),
+                _internal_path(finding) or _flow_activity_path(finding),
+                _target_path(finding) or _short_target(finding),
                 _clean_text(finding.get("impact_area")),
                 _clean_text(finding.get("suggestion")),
                 _clean_text(finding.get("manual_review_required")),
@@ -197,10 +179,23 @@ def _detail_rows(findings: list[dict[str, Any]]) -> list[list[Any]]:
 
 
 def _azure_rows(findings: list[dict[str, Any]]) -> list[list[Any]]:
-    grouped: dict[tuple[str, str, str], dict[str, Any]] = defaultdict(
+    """
+    Azure Ready agrupa por incidencia real: Title + Impact area.
+
+    No se usa Suggestion en la llave porque Claude puede redactar la misma
+    recomendación con palabras distintas y eso rompía la concatenación.
+    Las sugerencias únicas se conservan concatenadas en la columna Suggestion.
+    """
+    grouped: dict[tuple[str, str], dict[str, Any]] = defaultdict(
         lambda: {
+            "title": "",
+            "impact_area": "",
             "internal_paths": [],
+            "internal_path_keys": set(),
             "targets": [],
+            "target_keys": set(),
+            "suggestions": [],
+            "suggestion_keys": set(),
             "count": 0,
         }
     )
@@ -210,34 +205,49 @@ def _azure_rows(findings: list[dict[str, Any]]) -> list[list[Any]]:
         impact_area = _clean_text(finding.get("impact_area"))
         suggestion = _clean_text(finding.get("suggestion"))
 
-        key = (title, impact_area, suggestion)
+        key = (
+            _canonical_group_key(title),
+            _canonical_group_key(impact_area),
+        )
         item = grouped[key]
+        item["title"] = item["title"] or title
+        item["impact_area"] = item["impact_area"] or impact_area
 
-        internal_path = _flow_activity_path(finding)
-        short_target = _short_target(finding)
+        internal_path = _internal_path(finding) or _flow_activity_path(finding)
+        target_path = _target_path(finding) or _short_target(finding)
 
-        if internal_path and internal_path not in item["internal_paths"]:
-            item["internal_paths"].append(internal_path)
-
-        if short_target and short_target not in item["targets"]:
-            item["targets"].append(short_target)
+        _append_unique(
+            item["internal_paths"],
+            item["internal_path_keys"],
+            internal_path,
+        )
+        _append_unique(
+            item["targets"],
+            item["target_keys"],
+            target_path,
+        )
+        _append_unique(
+            item["suggestions"],
+            item["suggestion_keys"],
+            suggestion,
+        )
 
         item["count"] += int(finding.get("repeat_count", 1) or 1)
 
     rows = []
 
-    for (title, impact_area, suggestion), item in grouped.items():
+    for item in grouped.values():
         rows.append(
             [
                 "",
                 "Active",
                 "",
                 "Code Review",
-                title,
+                item["title"],
                 "\n".join(item["internal_paths"]),
                 "\n".join(item["targets"]),
-                impact_area,
-                suggestion,
+                item["impact_area"],
+                "\n".join(item["suggestions"]),
                 item["count"],
                 "",
                 "",
