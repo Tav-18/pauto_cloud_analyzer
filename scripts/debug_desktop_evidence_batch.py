@@ -84,6 +84,40 @@ def _collect_txt_files(paths: Iterable[Path], temp_root: Path) -> list[Path]:
     return list(unique.values())
 
 
+def _warning_types(evidence: dict) -> list[str]:
+    warnings = evidence.get("parser_warnings") or []
+    if not isinstance(warnings, list):
+        return []
+
+    types: list[str] = []
+    seen: set[str] = set()
+    for item in warnings:
+        if not isinstance(item, dict):
+            continue
+        warning_type = str(item.get("type") or "").strip()
+        if warning_type and warning_type not in seen:
+            types.append(warning_type)
+            seen.add(warning_type)
+    return types
+
+
+def _warning_severities(evidence: dict) -> list[str]:
+    warnings = evidence.get("parser_warnings") or []
+    if not isinstance(warnings, list):
+        return []
+
+    severities: list[str] = []
+    seen: set[str] = set()
+    for item in warnings:
+        if not isinstance(item, dict):
+            continue
+        severity = str(item.get("severity") or "").strip()
+        if severity and severity not in seen:
+            severities.append(severity)
+            seen.add(severity)
+    return severities
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -135,6 +169,7 @@ def main() -> int:
             evidence = parse_desktop_txt_to_evidence(txt_path)
             source = evidence.get("source", {})
             summary = evidence.get("summary", {})
+            parser_warnings = evidence.get("parser_warnings") or []
 
             flow_name = str(source.get("flow_name") or txt_path.stem)
             base_name = _safe_name(flow_name)
@@ -150,6 +185,9 @@ def main() -> int:
                 encoding="utf-8",
             )
 
+            warning_types = _warning_types(evidence)
+            warning_severities = _warning_severities(evidence)
+
             summary_rows.append(
                 {
                     "source_file": str(txt_path),
@@ -162,11 +200,19 @@ def main() -> int:
                     "total_hardcoded_literals": summary.get("total_hardcoded_literals", 0),
                     "total_requirement_id_candidates": summary.get("total_requirement_id_candidates", 0),
                     "total_disabled_items": summary.get("total_disabled_items", 0),
+                    "total_disabled_structural_lines": summary.get("total_disabled_structural_lines", 0),
+                    "total_comments": summary.get("total_comments", 0),
                     "total_error_handlers": summary.get("total_error_handlers", 0),
                     "total_logs": summary.get("total_logs", 0),
                     "total_email_actions": summary.get("total_email_actions", 0),
                     "total_ui_actions": summary.get("total_ui_actions", 0),
                     "total_delays": summary.get("total_delays", 0),
+                    "total_parser_warnings": summary.get(
+                        "total_parser_warnings",
+                        len(parser_warnings) if isinstance(parser_warnings, list) else 0,
+                    ),
+                    "parser_warning_types": warning_types,
+                    "parser_warning_severities": warning_severities,
                 }
             )
 
@@ -182,6 +228,12 @@ def main() -> int:
     print(f"Resumen: {summary_path}")
 
     for row in summary_rows:
+        warning_count = row.get("total_parser_warnings", 0)
+        warning_types = row.get("parser_warning_types", []) or []
+        warning_suffix = ""
+        if warning_count:
+            warning_suffix = f" | warnings={warning_count} ({', '.join(warning_types)})"
+
         print(
             "- "
             f"{row['flow_name']} | "
@@ -190,6 +242,7 @@ def main() -> int:
             f"literales={row['total_hardcoded_literals']} | "
             f"ids={row['total_requirement_id_candidates']} | "
             f"json={row['json_file']}"
+            f"{warning_suffix}"
         )
 
     return 0
