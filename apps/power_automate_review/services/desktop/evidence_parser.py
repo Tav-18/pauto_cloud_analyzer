@@ -736,6 +736,152 @@ def _parse_error_handler(raw_line: str, line_number: int, region_path: list[str]
 
 
 
+
+
+def _build_parser_warnings(
+    *,
+    requirement_candidates: list[dict[str, Any]],
+    actions: list[dict[str, Any]],
+    disabled_content: list[dict[str, Any]],
+    disabled_structural_lines: list[dict[str, Any]],
+    comments: list[dict[str, Any]],
+    regions: list[dict[str, Any]],
+    error_handlers: list[dict[str, Any]],
+    logs: list[dict[str, Any]],
+    pending_metadata: list[dict[str, Any]],
+    open_regions: list[str],
+) -> list[dict[str, Any]]:
+    """
+    Build objective parser warnings for downstream AI review.
+
+    These warnings do not decide rule compliance. They only expose source facts
+    that commonly require closer review by the Desktop skill.
+    """
+    warnings: list[dict[str, Any]] = []
+
+    def add_warning(
+        warning_type: str,
+        message: str,
+        *,
+        severity: str = "info",
+        count: int | None = None,
+        line_numbers: list[int] | None = None,
+    ) -> None:
+        item: dict[str, Any] = {
+            "type": warning_type,
+            "severity": severity,
+            "message": message,
+        }
+        if count is not None:
+            item["count"] = count
+        if line_numbers:
+            item["line_numbers"] = line_numbers[:25]
+        warnings.append(item)
+
+    if not requirement_candidates:
+        add_warning(
+            "missing_requirement_id_candidate",
+            "No se detectó un candidato visible de ID de requerimiento en comentarios o texto del subflujo.",
+            severity="medium",
+        )
+
+    if not any(region.get("event") == "start" for region in regions):
+        add_warning(
+            "no_region_markers_detected",
+            "No se detectaron marcadores REGION visibles en el subflujo.",
+            severity="medium",
+        )
+
+    if not logs:
+        add_warning(
+            "no_log_evidence_detected",
+            "No se detectaron acciones o variables asociadas a mensajes de log.",
+            severity="medium",
+        )
+
+    if disabled_content:
+        add_warning(
+            "disabled_content_detected",
+            "Se detectó contenido deshabilitado en el subflujo.",
+            severity="info",
+            count=len(disabled_content),
+            line_numbers=[int(item.get("line_number", 0) or 0) for item in disabled_content],
+        )
+
+    if disabled_structural_lines:
+        add_warning(
+            "disabled_structural_lines_detected",
+            "Se detectaron líneas estructurales deshabilitadas como DISABLE END o DISABLE ELSE.",
+            severity="info",
+            count=len(disabled_structural_lines),
+            line_numbers=[int(item.get("line_number", 0) or 0) for item in disabled_structural_lines],
+        )
+
+    multiline_actions = [
+        action
+        for action in actions
+        if "\n" in _safe_str(action.get("raw"))
+    ]
+    if multiline_actions:
+        add_warning(
+            "multiline_action_text_detected",
+            "Se detectaron acciones con texto multilínea; revisar raw/set_value como fuente principal de evidencia.",
+            severity="info",
+            count=len(multiline_actions),
+            line_numbers=[int(action.get("line_number", 0) or 0) for action in multiline_actions],
+        )
+
+    if len(actions) > 100:
+        add_warning(
+            "large_subflow_detected",
+            "El subflujo contiene más de 100 acciones detectadas en el JSON evidence.",
+            severity="info",
+            count=len(actions),
+        )
+
+    if comments:
+        multiline_comments = [
+            comment
+            for comment in comments
+            if "\n" in _safe_str(comment.get("content"))
+        ]
+        if multiline_comments:
+            add_warning(
+                "multiline_comments_detected",
+                "Se detectaron comentarios multilínea conservados como evidencia documental, no como acciones.",
+                severity="info",
+                count=len(multiline_comments),
+                line_numbers=[int(comment.get("line_number", 0) or 0) for comment in multiline_comments],
+            )
+
+    if pending_metadata:
+        add_warning(
+            "unattached_metadata_detected",
+            "Se detectaron líneas de metadata que no pudieron asociarse a una acción posterior.",
+            severity="medium",
+            count=len(pending_metadata),
+            line_numbers=[int(item.get("line_number", 0) or 0) for item in pending_metadata],
+        )
+
+    if open_regions:
+        add_warning(
+            "unclosed_region_detected",
+            "Se detectaron regiones abiertas al finalizar el parseo del subflujo.",
+            severity="medium",
+            count=len(open_regions),
+        )
+
+    if error_handlers and not any(action.get("is_disabled") is False for action in actions):
+        add_warning(
+            "error_handlers_without_enabled_actions_detected",
+            "Se detectaron manejadores de error, pero no acciones habilitadas asociadas en el subflujo.",
+            severity="medium",
+            count=len(error_handlers),
+        )
+
+    return warnings
+
+
 def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
     """
     Convierte un TXT exportado/copied de Power Automate Desktop en JSON evidence.
@@ -981,6 +1127,18 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
 
     variables = _build_variable_inventory(actions, line_items)
     requirement_candidates = _extract_requirement_candidates(line_items)
+    parser_warnings = _build_parser_warnings(
+        requirement_candidates=requirement_candidates,
+        actions=actions,
+        disabled_content=disabled_content,
+        disabled_structural_lines=disabled_structural_lines,
+        comments=comments,
+        regions=regions,
+        error_handlers=error_handlers,
+        logs=logs,
+        pending_metadata=pending_metadata,
+        open_regions=region_stack,
+    )
 
     evidence = {
         "schema_version": "desktop_evidence_v2",
@@ -1010,7 +1168,9 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
             "total_email_actions": len(email_actions),
             "total_ui_actions": len(ui_actions),
             "total_delays": len(delays),
+            "total_parser_warnings": len(parser_warnings),
         },
+        "parser_warnings": parser_warnings,
         "requirement_id_evidence": {
             "candidates": requirement_candidates,
         },
