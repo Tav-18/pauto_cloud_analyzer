@@ -44,7 +44,7 @@ FUNCTION_PATTERN = re.compile(
 
 PROPERTY_NAME_RE = re.compile(r"@?[A-Za-z_][A-Za-z0-9_]*")
 
-COMMENT_PREFIXES = ("//", "#", "COMMENT", "NOTE", "REM")
+COMMENT_PREFIXES = ("//", "#", "/#", "COMMENT", "NOTE", "REM")
 
 STRUCTURAL_STARTS = (
     "FUNCTION ",
@@ -165,6 +165,141 @@ def _region_name(line: str) -> str:
     return clean.rstrip(":").strip()
 
 
+
+
+
+def _pad_triple_state(text: str, current: str | None = None) -> str | None:
+    # Return the currently open PAD triple-string delimiter, if any.
+    cursor = 0
+    length = len(text or "")
+
+    while cursor < length:
+        if current:
+            close_at = text.find(current, cursor)
+            if close_at < 0:
+                return current
+            cursor = close_at + len(current)
+            current = None
+            continue
+
+        single_at = text.find("$" + "'''", cursor)
+        double_at = text.find('$' + '"""', cursor)
+
+        candidates = [pos for pos in (single_at, double_at) if pos >= 0]
+        if not candidates:
+            return None
+
+        next_at = min(candidates)
+        if single_at == next_at:
+            current = "'''"
+            cursor = next_at + 4
+        else:
+            current = '"""'
+            cursor = next_at + 4
+
+    return current
+
+
+def _iter_logical_lines(text: str) -> list[dict[str, Any]]:
+    # Convert physical PAD TXT lines into logical review units.
+    items: list[dict[str, Any]] = []
+    block_comment: list[str] = []
+    block_comment_start: int | None = None
+    logical_buffer: list[str] = []
+    logical_start: int | None = None
+    open_delimiter: str | None = None
+
+    for line_number, raw_line in enumerate(text.splitlines(), start=1):
+        raw = raw_line.rstrip()
+        clean = raw.strip()
+
+        if block_comment:
+            block_comment.append(raw)
+            if "#/" in clean:
+                items.append(
+                    {
+                        "line_number": block_comment_start or line_number,
+                        "raw": "\n".join(part.strip() for part in block_comment).strip(),
+                        "kind_hint": "comment",
+                    }
+                )
+                block_comment = []
+                block_comment_start = None
+            continue
+
+        if logical_buffer:
+            logical_buffer.append(raw)
+            open_delimiter = _pad_triple_state(raw, open_delimiter)
+            if open_delimiter:
+                continue
+            items.append(
+                {
+                    "line_number": logical_start or line_number,
+                    "raw": "\n".join(part.strip() for part in logical_buffer).strip(),
+                    "kind_hint": None,
+                }
+            )
+            logical_buffer = []
+            logical_start = None
+            continue
+
+        if not clean:
+            continue
+
+        if clean.startswith("/#"):
+            if "#/" in clean:
+                items.append(
+                    {
+                        "line_number": line_number,
+                        "raw": clean,
+                        "kind_hint": "comment",
+                    }
+                )
+            else:
+                block_comment = [raw]
+                block_comment_start = line_number
+            continue
+
+        open_delimiter = _pad_triple_state(raw, None)
+        if open_delimiter:
+            logical_buffer = [raw]
+            logical_start = line_number
+            continue
+
+        items.append(
+            {
+                "line_number": line_number,
+                "raw": clean,
+                "kind_hint": None,
+            }
+        )
+
+    if block_comment:
+        items.append(
+            {
+                "line_number": block_comment_start or 1,
+                "raw": "\n".join(part.strip() for part in block_comment).strip(),
+                "kind_hint": "comment",
+            }
+        )
+
+    if logical_buffer:
+        items.append(
+            {
+                "line_number": logical_start or 1,
+                "raw": "\n".join(part.strip() for part in logical_buffer).strip(),
+                "kind_hint": None,
+            }
+        )
+
+    return items
+
+
+def _is_disabled_structural_line(clean: str, action_type: str) -> bool:
+    # True for disabled END/ELSE markers that are structure, not reviewable actions.
+    normalized_action = (action_type or "").strip().upper()
+    normalized_line = (clean or "").strip().upper()
+    return normalized_action in {"END", "ELSE"} or normalized_line in {"DISABLE END", "DISABLE ELSE"}
 
 def _is_structural_line(line: str) -> bool:
     upper = line.strip().upper()
@@ -499,6 +634,9 @@ def _build_variable_inventory(actions: list[dict[str, Any]], lines: list[dict[st
     created: dict[str, dict[str, Any]] = {}
 
     for action in actions:
+        if action.get("is_disabled"):
+            continue
+
         if action.get("kind") == "set" and action.get("set_variable"):
             name = action["set_variable"]
             created.setdefault(
@@ -538,6 +676,9 @@ def _build_variable_inventory(actions: list[dict[str, Any]], lines: list[dict[st
         for item in lines:
             line_number = int(item["line_number"])
             if line_number <= created_line:
+                continue
+
+            if item.get("kind") == "disabled":
                 continue
 
             raw = _safe_str(item.get("raw"))
@@ -612,6 +753,8 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
     actions: list[dict[str, Any]] = []
     hardcoded_literals: list[dict[str, Any]] = []
     disabled_content: list[dict[str, Any]] = []
+    disabled_structural_lines: list[dict[str, Any]] = []
+    comments: list[dict[str, Any]] = []
     regions: list[dict[str, Any]] = []
     error_handlers: list[dict[str, Any]] = []
     logs: list[dict[str, Any]] = []
@@ -623,12 +766,13 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
     region_stack: list[str] = []
     pending_metadata: list[dict[str, Any]] = []
 
-    for line_number, raw_line in enumerate(analysis_text.splitlines(), start=1):
-        clean = raw_line.strip()
+    for logical_item in _iter_logical_lines(analysis_text):
+        line_number = int(logical_item.get("line_number", 0) or 0)
+        clean = _safe_str(logical_item.get("raw"))
         if not clean:
             continue
 
-        kind = _line_kind(clean)
+        kind = logical_item.get("kind_hint") or _line_kind(clean)
         current_region_path = _normalize_region_path(region_stack)
 
         line_items.append(
@@ -639,6 +783,16 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
                 "region_path": current_region_path,
             }
         )
+
+        if kind == "comment":
+            comments.append(
+                {
+                    "line_number": line_number,
+                    "region_path": current_region_path,
+                    "content": clean,
+                }
+            )
+            continue
 
         if kind == "region_start":
             name = _region_name(clean)
@@ -689,7 +843,19 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
         if kind in {"empty", "comment", "structural"}:
             continue
 
+        action_type = _parse_action_type(clean)
+
         if kind == "disabled":
+            if _is_disabled_structural_line(clean, action_type):
+                disabled_structural_lines.append(
+                    {
+                        "line_number": line_number,
+                        "region_path": current_region_path,
+                        "content": clean,
+                    }
+                )
+                continue
+
             disabled_content.append(
                 {
                     "line_number": line_number,
@@ -702,13 +868,13 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
             continue
 
         action_index += 1
-        action_type = _parse_action_type(clean)
         properties = _parse_properties(clean)
         outputs = _parse_outputs(clean)
 
         set_variable = ""
         set_value = ""
-        set_match = SET_PATTERN.match(clean)
+        set_candidate = clean[8:].strip() if kind == "disabled" and clean.upper().startswith("DISABLE ") else clean
+        set_match = SET_PATTERN.match(set_candidate)
         if set_match:
             set_variable = set_match.group("name").strip()
             set_value = set_match.group("value").strip()
@@ -829,12 +995,15 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
             "preprocessing_notes": preprocessing_notes,
         },
         "summary": {
+            "total_source_lines": len(analysis_text.splitlines()),
             "total_lines": len(line_items),
             "total_actions": len(actions),
             "total_variables": len(variables),
             "total_hardcoded_literals": len(hardcoded_literals),
             "total_requirement_id_candidates": len(requirement_candidates),
             "total_disabled_items": len(disabled_content),
+            "total_disabled_structural_lines": len(disabled_structural_lines),
+            "total_comments": len(comments),
             "total_regions": len([item for item in regions if item.get("event") == "start"]),
             "total_error_handlers": len(error_handlers),
             "total_logs": len(logs),
@@ -849,6 +1018,8 @@ def parse_desktop_txt_to_evidence(txt_path: str | Path) -> dict[str, Any]:
         "variables": variables,
         "hardcoded_literals": hardcoded_literals,
         "disabled_content": disabled_content,
+        "disabled_structural_lines": disabled_structural_lines,
+        "comments": comments,
         "regions": regions,
         "error_handlers": error_handlers,
         "logs": logs,
