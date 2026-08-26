@@ -42,3 +42,5 @@ htmlcov/
 .DS_Store
 Thumbs.db
 tmp_desktop_evidence*.json
+
+tmp_desktop_evidence_batch/
