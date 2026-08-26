@@ -572,6 +572,7 @@
               <th>Original Size</th>
               <th>AI Size</th>
               <th>Status</th>
+              <th>Evidence</th>
             </tr>
           </thead>
           <tbody>
@@ -626,10 +627,21 @@
                     <div class="desktop-muted-text">Est. input: ${{ item.estimated_input_cost_usd }}</div>
                   {% endif %}
                 </td>
+                <td>
+                  <a
+                    class="btn btn-secondary btn-evidence-preview"
+                    href="{% url 'power_automate_review:desktop_evidence_preview' pick_id=pick_id file_id=item.id %}"
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    View JSON
+                  </a>
+                  <div class="desktop-muted-text">No AI call</div>
+                </td>
               </tr>
             {% empty %}
               <tr>
-                <td colspan="6" class="empty-state-cell">
+                <td colspan="7" class="empty-state-cell">
                   No PAD TXT subflows were found in the uploaded source.
                 </td>
               </tr>
@@ -681,7 +693,7 @@
   }
 
   .desktop-picker-table {
-    min-width: 1180px;
+    min-width: 1280px;
   }
 
   .desktop-picker-table th,
@@ -783,6 +795,12 @@
     font-size: 0.78rem;
   }
 
+  .btn-evidence-preview {
+    padding: 8px 12px;
+    font-size: 0.82rem;
+    white-space: nowrap;
+  }
+
   .desktop-cost-note span {
     display: block;
     line-height: 1.55;
@@ -851,7 +869,7 @@
     }
 
     .desktop-picker-table {
-      min-width: 980px;
+      min-width: 1060px;
     }
   }
 </style>

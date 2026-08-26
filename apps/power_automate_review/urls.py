@@ -17,6 +17,11 @@ urlpatterns = [
         views.select_desktop_files_view,
         name="select_desktop_files",
     ),
+    path(
+        "desktop-evidence/<str:pick_id>/<str:file_id>/",
+        views.desktop_evidence_preview_view,
+        name="desktop_evidence_preview",
+    ),
     path("result/<str:run_id>/", views.result_view, name="result"),
     path(
         "download/<str:run_id>/excel/",

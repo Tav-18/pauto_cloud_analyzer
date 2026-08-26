@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
@@ -13,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
 
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import redirect, render
 
 from .forms import (
@@ -27,6 +28,10 @@ from .services.desktop.desktop_review import run_desktop_review
 from .services.desktop.desktop_source import (
     DesktopSourceError,
     prepare_desktop_sources,
+)
+from .services.desktop.evidence_parser import (
+    evidence_to_json_text,
+    parse_desktop_txt_to_evidence,
 )
 from .services.exporters.excel_export import export_review_to_xlsx
 from .services.cloud.flow_inventory import collect_flow_metrics
@@ -1129,6 +1134,225 @@ def select_jsons_view(request, pick_id: str):
     )
 
     return redirect("power_automate_review:result", run_id=run_id)
+
+
+def _candidate_by_id(candidates: list[dict], candidate_id: str) -> dict | None:
+    for item in candidates:
+        if str(item.get("id", "")) == str(candidate_id):
+            return item
+
+    return None
+
+
+def _is_path_inside(child_path: Path, parent_path: Path) -> bool:
+    try:
+        child_resolved = child_path.resolve(strict=False)
+        parent_resolved = parent_path.resolve(strict=False)
+    except OSError:
+        return False
+
+    return (
+        child_resolved == parent_resolved
+        or parent_resolved in child_resolved.parents
+    )
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+
+    with path.open("rb") as file_handle:
+        for chunk in iter(lambda: file_handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+
+def _merge_unique_texts(*groups) -> list[str]:
+    values: list[str] = []
+    seen: set[str] = set()
+
+    for group in groups:
+        if not group:
+            continue
+
+        if isinstance(group, str):
+            items = [group]
+        else:
+            items = group
+
+        for item in items:
+            text = str(item or "").strip()
+            if not text or text in seen:
+                continue
+
+            seen.add(text)
+            values.append(text)
+
+    return values
+
+
+def _apply_desktop_original_source_metadata(
+    *,
+    evidence: dict,
+    candidate: dict,
+    analysis_path: Path,
+    original_path: Path | None,
+    pick_dir: Path,
+) -> dict:
+    """
+    Keep preview evidence traceable to the original uploaded TXT.
+
+    The parser can run against the AI-safe copy because that is the same source
+    that will be sent to Claude, but the JSON preview should still display the
+    original TXT name/size/hash for auditability.
+    """
+    if not isinstance(evidence, dict):
+        return evidence
+
+    source = evidence.setdefault("source", {})
+    if not isinstance(source, dict):
+        source = {}
+        evidence["source"] = source
+
+    original_is_valid = bool(
+        original_path
+        and _is_path_inside(original_path, pick_dir)
+        and original_path.exists()
+        and original_path.is_file()
+    )
+
+    original_file_name = (
+        candidate.get("source_file_name")
+        or (original_path.name if original_path else "")
+        or source.get("file_name")
+        or analysis_path.name
+    )
+
+    source["file_name"] = original_file_name
+    source["flow_name"] = (
+        candidate.get("display_name")
+        or source.get("flow_name")
+        or Path(str(original_file_name)).stem
+    )
+
+    if original_is_valid and original_path is not None:
+        source["original_size_bytes"] = original_path.stat().st_size
+        source["original_sha256"] = _sha256_file(original_path)
+    elif candidate.get("original_size_bytes") is not None:
+        source["original_size_bytes"] = candidate.get("original_size_bytes")
+
+    if analysis_path.exists() and analysis_path.is_file():
+        source["analysis_size_bytes"] = candidate.get(
+            "analysis_size_bytes",
+            analysis_path.stat().st_size,
+        )
+        source["analysis_sha256"] = _sha256_file(analysis_path)
+
+    if analysis_path.name != str(original_file_name):
+        source["analysis_file_name"] = analysis_path.name
+        source["analysis_source"] = "ai_preprocessed_copy"
+    else:
+        source["analysis_source"] = "original_txt"
+
+    preview_note = ""
+    if source.get("analysis_source") == "ai_preprocessed_copy":
+        preview_note = (
+            "La evidencia se generó desde la copia limpia usada para análisis IA; "
+            "el TXT original no fue modificado."
+        )
+
+    source["preprocessing_notes"] = _merge_unique_texts(
+        source.get("preprocessing_notes") or [],
+        candidate.get("preprocessing_notes") or [],
+        preview_note,
+    )
+
+    return evidence
+
+
+def desktop_evidence_preview_view(request, pick_id: str, file_id: str):
+    """
+    Generate a temporary JSON evidence preview for a selected PAD TXT.
+
+    This endpoint does not call Claude, does not persist the JSON in the
+    database, and only reads files that belong to the active picker session.
+    """
+    data = request.session.get(f"pick:{pick_id}")
+
+    if not data or data.get("platform") != PLATFORM_DESKTOP:
+        raise Http404("Desktop source is no longer available.")
+
+    pick_dir_raw = data.get("pick_dir")
+    if not pick_dir_raw:
+        raise Http404("Desktop picker directory is no longer available.")
+
+    candidates = data.get("candidates", [])
+    candidate = _candidate_by_id(candidates, file_id)
+
+    if not candidate:
+        raise Http404("Desktop subflow was not found in this picker session.")
+
+    source_path_raw = (
+        candidate.get("analysis_path")
+        or candidate.get("full_path")
+    )
+
+    if not source_path_raw:
+        raise Http404("Desktop source path is missing.")
+
+    pick_dir = Path(pick_dir_raw)
+    source_path = Path(source_path_raw)
+
+    if not _is_path_inside(source_path, pick_dir):
+        raise Http404("Invalid Desktop source path.")
+
+    if not source_path.exists() or not source_path.is_file():
+        raise Http404("Desktop source file no longer exists.")
+
+    if source_path.suffix.lower() != ".txt":
+        raise Http404("Desktop evidence preview only supports TXT sources.")
+
+    original_path_raw = candidate.get("original_full_path")
+    original_path = Path(original_path_raw) if original_path_raw else None
+
+    try:
+        evidence = parse_desktop_txt_to_evidence(source_path)
+        evidence = _apply_desktop_original_source_metadata(
+            evidence=evidence,
+            candidate=candidate,
+            analysis_path=source_path,
+            original_path=original_path,
+            pick_dir=pick_dir,
+        )
+        json_text = evidence_to_json_text(evidence, pretty=True)
+    except Exception as exc:
+        return HttpResponse(
+            "Could not generate Desktop JSON evidence preview: "
+            f"{exc}",
+            status=500,
+            content_type="text/plain; charset=utf-8",
+        )
+
+    preview_name = (
+        candidate.get("display_name")
+        or Path(candidate.get("source_file_name") or source_path.name).stem
+        or "desktop_subflow"
+    )
+    safe_preview_name = re.sub(
+        r"[^A-Za-z0-9_.-]",
+        "_",
+        str(preview_name),
+    ).strip("_") or "desktop_subflow"
+
+    response = HttpResponse(
+        json_text,
+        content_type="application/json; charset=utf-8",
+    )
+    response["Content-Disposition"] = (
+        f'inline; filename="{safe_preview_name}.evidence.json"'
+    )
+
+    return response
 
 
 def select_desktop_files_view(request, pick_id: str):
