@@ -1355,6 +1355,81 @@ def desktop_evidence_preview_view(request, pick_id: str, file_id: str):
     return response
 
 
+def _safe_desktop_evidence_stem(value: str) -> str:
+    text = str(value or "desktop_subflow").strip() or "desktop_subflow"
+    safe_text = re.sub(r"[^A-Za-z0-9_.-]", "_", text).strip("_")
+    return safe_text or "desktop_subflow"
+
+
+def _write_desktop_evidence_json_for_candidate(
+    *,
+    candidate: dict,
+    pick_dir: Path,
+) -> Path:
+    """
+    Convert the selected PAD TXT/AI-safe copy into temporary JSON evidence.
+
+    The output stays inside the picker temp directory and is deleted with the
+    picker after the run. This is the file sent to Claude for Desktop review.
+    """
+    source_path_raw = (
+        candidate.get("analysis_path")
+        or candidate.get("full_path")
+    )
+
+    if not source_path_raw:
+        raise ClaudeReviewError(
+            "Desktop source path is missing for selected subflow."
+        )
+
+    source_path = Path(source_path_raw)
+
+    if not _is_path_inside(source_path, pick_dir):
+        raise ClaudeReviewError(
+            "Invalid Desktop source path for JSON evidence generation."
+        )
+
+    if not source_path.exists() or not source_path.is_file():
+        raise ClaudeReviewError(
+            "Desktop source file no longer exists for JSON evidence generation."
+        )
+
+    if source_path.suffix.lower() != ".txt":
+        raise ClaudeReviewError(
+            "Desktop JSON evidence generation only supports TXT sources."
+        )
+
+    original_path_raw = candidate.get("original_full_path")
+    original_path = Path(original_path_raw) if original_path_raw else None
+
+    evidence = parse_desktop_txt_to_evidence(source_path)
+    evidence = _apply_desktop_original_source_metadata(
+        evidence=evidence,
+        candidate=candidate,
+        analysis_path=source_path,
+        original_path=original_path,
+        pick_dir=pick_dir,
+    )
+
+    evidence_dir = pick_dir / "desktop_evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+
+    evidence_stem = _safe_desktop_evidence_stem(
+        candidate.get("display_name")
+        or candidate.get("source_file_name")
+        or source_path.stem
+    )
+    candidate_id = _safe_desktop_evidence_stem(candidate.get("id", "0"))
+    evidence_path = evidence_dir / f"{candidate_id}_{evidence_stem}.evidence.json"
+
+    evidence_path.write_text(
+        evidence_to_json_text(evidence, pretty=True),
+        encoding="utf-8",
+    )
+
+    return evidence_path
+
+
 def select_desktop_files_view(request, pick_id: str):
     data = request.session.get(f"pick:{pick_id}")
 
@@ -1545,8 +1620,14 @@ def select_desktop_files_view(request, pick_id: str):
             break
 
         try:
+            pick_dir_path = Path(data.get("pick_dir") or "")
+            evidence_path = _write_desktop_evidence_json_for_candidate(
+                candidate=item,
+                pick_dir=pick_dir_path,
+            )
+
             claude_result = run_desktop_review(
-                txt_files=[txt_path],
+                evidence_files=[str(evidence_path)],
                 project_id=project_id,
             )
             desktop_review_json = _sanitize_desktop_review_json_locations(
@@ -1557,12 +1638,12 @@ def select_desktop_files_view(request, pick_id: str):
             )
         except ClaudeReviewError as exc:
             analysis_errors.append(
-                f"{txt_name}: Desktop AI review failed: {exc}"
+                f"{txt_name}: Desktop JSON evidence review failed: {exc}"
             )
             break
         except Exception as exc:
             analysis_errors.append(
-                f"{txt_name}: unexpected Desktop analysis error: {exc}"
+                f"{txt_name}: unexpected Desktop JSON evidence analysis error: {exc}"
             )
             break
 

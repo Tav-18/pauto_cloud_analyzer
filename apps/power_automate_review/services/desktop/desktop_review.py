@@ -28,53 +28,96 @@ DESKTOP_SCHEMA_VERSION = "pauto_desktop_rows_v1"
 DEFAULT_DESKTOP_MAX_TOKENS = 2048
 
 
-def upload_txt_file(client: Anthropic, txt_path: str) -> str:
-    path = Path(txt_path)
+def _upload_desktop_file(
+    client: Anthropic,
+    file_path: str,
+    *,
+    expected_suffix: str,
+    content_type: str,
+    label: str,
+) -> str:
+    path = Path(file_path)
 
     if not path.exists() or not path.is_file():
         raise ClaudeReviewError(
-            f"No existe el TXT Desktop seleccionado: {path}"
+            f"No existe el archivo Desktop seleccionado: {path}"
         )
 
-    if path.suffix.lower() != ".txt":
+    if path.suffix.lower() != expected_suffix:
         raise ClaudeReviewError(
-            f"El archivo Desktop seleccionado no es TXT: {path.name}"
+            f"El archivo Desktop seleccionado no es {label}: {path.name}"
         )
 
     try:
         with path.open("rb") as file_obj:
             try:
                 uploaded_file = client.beta.files.upload(
-                    file=(path.name, file_obj, "text/plain"),
+                    file=(path.name, file_obj, content_type),
                 )
             except TypeError:
                 # Compatibilidad de firma entre versiones del SDK.
                 # No es un reintento de análisis ni genera una llamada al modelo.
                 file_obj.seek(0)
                 uploaded_file = client.beta.files.upload(
-                    file=(path.name, file_obj, "text/plain"),
+                    file=(path.name, file_obj, content_type),
                     betas=["files-api-2025-04-14"],
                 )
     except Exception as exc:
         raise ClaudeReviewError(
-            "No se pudo subir el TXT Desktop a Claude. Valida la API key, "
-            "el workspace y la versión del SDK anthropic."
+            f"No se pudo subir el archivo Desktop {label} a Claude. "
+            "Valida la API key, el workspace y la versión del SDK anthropic."
         ) from exc
 
     return uploaded_file.id
 
 
+def upload_txt_file(client: Anthropic, txt_path: str) -> str:
+    return _upload_desktop_file(
+        client,
+        txt_path,
+        expected_suffix=".txt",
+        content_type="text/plain",
+        label="TXT",
+    )
+
+
+def upload_json_evidence_file(client: Anthropic, json_path: str) -> str:
+    return _upload_desktop_file(
+        client,
+        json_path,
+        expected_suffix=".json",
+        content_type="application/json",
+        label="JSON evidence",
+    )
+
+
 def build_desktop_prompt(
     project_id: str,
     selected_files: list[str],
+    *,
+    input_mode: str = "txt",
 ) -> str:
     file_list = "\n".join(
         f"- {name}"
         for name in selected_files
     )
 
-    return f"""
+    if input_mode == "evidence_json":
+        source_instruction = """
+Use the pauto-desktop-review-json skill to review only the attached Power Automate Desktop JSON evidence files.
+
+Each attachment is one backend-generated desktop_evidence_v2 JSON object created from a selected PAD TXT subflow.
+Use the evidence fields as the source of truth: source, summary, parser_warnings, requirement_id_evidence, actions, variables, hardcoded_literals, disabled_content, disabled_structural_lines, comments, regions, error_handlers, logs, email_actions, ui_actions, and delays.
+Do not treat parser_warnings as findings by themselves; use them only as objective signals to inspect the corresponding evidence more carefully.
+Do not ask for or rely on the original TXT unless its content is present in the JSON evidence.
+""".strip()
+    else:
+        source_instruction = """
 Use the pauto-desktop-review-json skill to review only the attached Power Automate Desktop TXT subflow files.
+""".strip()
+
+    return f"""
+{source_instruction}
 
 Project ID: {project_id or ""}
 
@@ -91,7 +134,8 @@ Do not include full sensitive values in the response.
 def build_desktop_initial_messages(
     *,
     project_id: str,
-    uploaded_txt_files: list[dict[str, str]],
+    uploaded_desktop_files: list[dict[str, str]],
+    input_mode: str = "txt",
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = [
         {
@@ -100,13 +144,14 @@ def build_desktop_initial_messages(
                 project_id=project_id,
                 selected_files=[
                     item["filename"]
-                    for item in uploaded_txt_files
+                    for item in uploaded_desktop_files
                 ],
+                input_mode=input_mode,
             ),
         }
     ]
 
-    for item in uploaded_txt_files:
+    for item in uploaded_desktop_files:
         content.append(
             {
                 "type": "container_upload",
@@ -201,16 +246,45 @@ def _delete_uploaded_files(
             continue
 
 
+def _estimate_input_tokens_from_files(paths: list[str]) -> int:
+    total_bytes = 0
+
+    for item_path in paths:
+        try:
+            total_bytes += Path(item_path).stat().st_size
+        except OSError:
+            continue
+
+    # Approximation only. The authoritative token count comes from Anthropic usage.
+    return max(1, total_bytes // 4) if total_bytes else 0
+
+
 def run_desktop_review(
     *,
-    txt_files: list[str],
+    txt_files: list[str] | None = None,
+    evidence_files: list[str] | None = None,
     project_id: str,
 ) -> dict[str, Any]:
     load_dotenv()
 
-    if not txt_files:
+    txt_files = txt_files or []
+    evidence_files = evidence_files or []
+
+    if txt_files and evidence_files:
         raise ClaudeReviewError(
-            "No hay TXT Desktop seleccionados para revisar."
+            "Selecciona solo un tipo de entrada Desktop: TXT o JSON evidence."
+        )
+
+    if evidence_files:
+        input_mode = "evidence_json"
+        desktop_files = evidence_files
+    else:
+        input_mode = "txt"
+        desktop_files = txt_files
+
+    if not desktop_files:
+        raise ClaudeReviewError(
+            "No hay archivos Desktop seleccionados para revisar."
         )
 
     api_key = get_required_env("ANTHROPIC_API_KEY")
@@ -241,7 +315,7 @@ def run_desktop_review(
         max_retries=0,
     )
 
-    uploaded_txt_files: list[dict[str, str]] = []
+    uploaded_desktop_files: list[dict[str, str]] = []
     uploaded_file_ids: list[str] = []
     selected_files: list[str] = []
     total_usage: dict[str, Any] = {}
@@ -249,12 +323,17 @@ def run_desktop_review(
     log_written = False
 
     try:
-        for txt_file in txt_files:
-            path = Path(txt_file)
-            file_id = upload_txt_file(client, txt_file)
+        for desktop_file in desktop_files:
+            path = Path(desktop_file)
+
+            if input_mode == "evidence_json":
+                file_id = upload_json_evidence_file(client, desktop_file)
+            else:
+                file_id = upload_txt_file(client, desktop_file)
+
             uploaded_file_ids.append(file_id)
 
-            uploaded_txt_files.append(
+            uploaded_desktop_files.append(
                 {
                     "file_id": file_id,
                     "filename": path.name,
@@ -263,12 +342,13 @@ def run_desktop_review(
 
         selected_files = [
             item["filename"]
-            for item in uploaded_txt_files
+            for item in uploaded_desktop_files
         ]
 
         messages = build_desktop_initial_messages(
             project_id=project_id,
-            uploaded_txt_files=uploaded_txt_files,
+            uploaded_desktop_files=uploaded_desktop_files,
+            input_mode=input_mode,
         )
 
         response = create_desktop_message(
@@ -443,7 +523,7 @@ def run_desktop_review(
             "usage": total_usage,
             "usage_calls": usage_calls,
             "tokens_used": total_tokens_used(total_usage),
-            "estimated_input_tokens": 0,
+            "estimated_input_tokens": _estimate_input_tokens_from_files(desktop_files),
             "estimated_token_cost_usd": (
                 float(estimated_token_cost_usd)
                 if estimated_token_cost_usd is not None
