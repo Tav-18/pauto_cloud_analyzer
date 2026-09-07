@@ -28,6 +28,9 @@ def _safe_str(value: Any) -> str:
     return str(value).strip()
 
 
+# Áreas actuales usadas como lista base/legacy para Cloud y compatibilidad.
+# Desktop usa una lista separada para evitar mezclar áreas específicas de AA,
+# UiPath o Blue Prism cuando el análisis corresponde a PAD.
 ALLOWED_IMPACT_AREAS = {
     "C - Hard Code",
     "M - Parametrizable",
@@ -61,6 +64,55 @@ ALLOWED_IMPACT_AREAS = {
 }
 
 
+# Lista permitida para Power Automate Desktop.
+# Se construyó a partir de las áreas marcadas como PA o General en la tabla de
+# actualización, más las áreas necesarias para las reglas Desktop activas.
+# No incluye áreas exclusivas de AA, UiPath o Blue Prism salvo que sean
+# generales y puedan sostenerse con evidencia PAD.
+DESKTOP_ALLOWED_IMPACT_AREAS = {
+    "C - Actividades paralelas",
+    "C - Bucle infinito",
+    "C - Error de importación",
+    "C - Excepciones",
+    "C - Hard Code",
+    "C - Manejo de errores",
+    "C - Movimiento en pantalla",
+    "C - Recorrido Data Table",
+    "C - Secure String",
+    "C - Selector confiable",
+    "C - Uso de Logs",
+    "E - Actividades de Interacción",
+    "E - Actividades por App",
+    "E - Archivo Innecesario",
+    "E - Dependencia no utilizada",
+    "E - Lógica",
+    "E - Reintentos",
+    "E - Uso de esperas",
+    "E - Uso de Framework",
+    "E - Validación y Analyzer",
+    "E - Variable Innecesaria",
+    "L - Comentarios",
+    "L - Condición If",
+    "L - Estructura de carpetas",
+    "L - Idioma",
+    "L - Nombre asset",
+    "L - Nombre de Actividades",
+    "L - Nombre de Argumentos",
+    "L - Nombre de Variables",
+    "L - Nombre Módulos",
+    "L - Nombre y Descripcion",
+    "L - Uso de bloques",
+    "M - Anidaciones",
+    "M - Código repetitivo",
+    "M - Config",
+    "M - Descripciones",
+    "M - Inhabilitado",
+    "M - Parametrizable",
+    "M - Requerimientos",
+    "Otros",
+}
+
+
 def _canonical_key(value: Any) -> str:
     text = _safe_str(value)
     text = unicodedata.normalize("NFKD", text)
@@ -81,23 +133,63 @@ IMPACT_AREA_ALIASES = {
     _canonical_key("T - Trazabilidad"): "M - Requerimientos",
     _canonical_key("M - Requerimientos"): "M - Requerimientos",
     _canonical_key("L - Comentarios"): "L - Comentarios",
+    _canonical_key("AA - Comments"): "L - Comentarios",
+    _canonical_key("Comments"): "L - Comentarios",
     _canonical_key("M - Descripciones"): "M - Descripciones",
+    _canonical_key("Descripciones"): "M - Descripciones",
     _canonical_key("L - Legibilidad"): "M - Anidaciones",
     _canonical_key("L - Escritura"): "L - Idioma",
+    _canonical_key("L - Ortografía"): "L - Idioma",
+    _canonical_key("Ortografía"): "L - Idioma",
     _canonical_key("L - Nomenclatura"): "L - Nombre de Variables",
+    _canonical_key("Nomenclatura de variable"): "L - Nombre de Variables",
     _canonical_key("Nombre de Variables"): "L - Nombre de Variables",
     _canonical_key("Nombre de Argumentos"): "L - Nombre de Argumentos",
     _canonical_key("Nombre Módulos"): "L - Nombre Módulos",
+    _canonical_key("Nombre Modulos"): "L - Nombre Módulos",
     _canonical_key("M - Mantenibilidad"): "M - Inhabilitado",
     _canonical_key("C - Manejo de errores"): "C - Manejo de errores",
+    _canonical_key("Manejo de errores"): "C - Manejo de errores",
     _canonical_key("C - Uso de Logs"): "C - Uso de Logs",
+    _canonical_key("Actividades Log"): "C - Uso de Logs",
     _canonical_key("M - Inhabilitado"): "M - Inhabilitado",
+    _canonical_key("M - inhabilitado"): "M - Inhabilitado",
+    _canonical_key("Comment Out"): "M - Inhabilitado",
+    _canonical_key("Comandos deshabilitados"): "M - Inhabilitado",
     _canonical_key("E - Variable Innecesaria"): "E - Variable Innecesaria",
+    _canonical_key("Variable Innecesaria"): "E - Variable Innecesaria",
     _canonical_key("E - Uso de esperas"): "E - Uso de esperas",
-    _canonical_key("E - Simulate / Send"): "E - Simulate / Send",
+    _canonical_key("E - Retrasos"): "E - Uso de esperas",
+    _canonical_key("Retrasos"): "E - Uso de esperas",
     _canonical_key("C - Valor Inicial"): "C - Valor Inicial",
     _canonical_key("L - Uso de bloques"): "L - Uso de bloques",
+    _canonical_key("Uso de Región"): "L - Uso de bloques",
+    _canonical_key("Uso de Region"): "L - Uso de bloques",
     _canonical_key("L - Condición If"): "L - Condición If",
+    _canonical_key("L - Condicion If"): "L - Condición If",
+    _canonical_key("Condición IF"): "L - Condición If",
+    _canonical_key("Condicion IF"): "L - Condición If",
+    _canonical_key("C - Bucle infinito"): "C - Bucle infinito",
+    _canonical_key("C - Secure String"): "C - Secure String",
+    _canonical_key("Secure String"): "C - Secure String",
+    _canonical_key("C - Selector confiable"): "C - Selector confiable",
+    _canonical_key("Selector confiable"): "C - Selector confiable",
+    _canonical_key("E - Reintentos"): "E - Reintentos",
+    _canonical_key("Retry Scope"): "E - Reintentos",
+    _canonical_key("E - Validación y Analyzer"): "E - Validación y Analyzer",
+    _canonical_key("Validation Errors"): "E - Validación y Analyzer",
+    _canonical_key("L - Estructura de carpetas"): "L - Estructura de carpetas",
+    _canonical_key("Estructura de carpetas"): "L - Estructura de carpetas",
+    _canonical_key("M - Config"): "M - Config",
+    _canonical_key("Config"): "M - Config",
+    _canonical_key("L - Nombre y Descripcion"): "L - Nombre y Descripcion",
+    _canonical_key("L - Nombre y Descripción"): "L - Nombre y Descripcion",
+    _canonical_key("C - Movimiento en pantalla"): "C - Movimiento en pantalla",
+    _canonical_key("Movimiento en pantalla"): "C - Movimiento en pantalla",
+    _canonical_key("E - Actividades de Interacción"): "E - Actividades de Interacción",
+    _canonical_key("Actividades de Interacción"): "E - Actividades de Interacción",
+    _canonical_key("E - Actividades por App"): "E - Actividades por App",
+    _canonical_key("Actividades por App"): "E - Actividades por App",
 }
 
 
@@ -112,6 +204,7 @@ RULE_IMPACT_AREA_MAP = {
     _canonical_key("Manejo de errores"): "C - Manejo de errores",
     _canonical_key("Acción de error en bloque vacía"): "C - Manejo de errores",
     _canonical_key("Uso de Región"): "L - Uso de bloques",
+    _canonical_key("Uso de Region"): "L - Uso de bloques",
     _canonical_key("Condición IF"): "L - Condición If",
     _canonical_key("Condición If incompleta"): "L - Condición If",
     _canonical_key("Recomendaciones de escritura"): "L - Idioma",
@@ -128,7 +221,7 @@ RULE_IMPACT_AREA_MAP = {
     _canonical_key("Variables sin utilizar"): "E - Variable Innecesaria",
     _canonical_key("Variables sin usar"): "E - Variable Innecesaria",
     _canonical_key("Envío de Correos"): "E - Actividades por App",
-    _canonical_key("Actividades UI"): "E - Simulate / Send",
+    _canonical_key("Actividades UI"): "E - Actividades de Interacción",
     _canonical_key("Contenido sin uso y/o inhabilitado"): "M - Inhabilitado",
     _canonical_key("Valores predeterminados de variables de entrada"): "C - Valor Inicial",
     _canonical_key("Retraso"): "E - Uso de esperas",
@@ -137,19 +230,72 @@ RULE_IMPACT_AREA_MAP = {
 }
 
 
-def _normalize_impact_area(value: Any) -> str:
+DESKTOP_RULE_IMPACT_AREA_MAP = {
+    **RULE_IMPACT_AREA_MAP,
+    _canonical_key("Actividades UI"): "E - Actividades de Interacción",
+    _canonical_key("Uso de Región"): "L - Uso de bloques",
+    _canonical_key("Uso de Region"): "L - Uso de bloques",
+    _canonical_key("Envío de Correos"): "E - Actividades por App",
+    _canonical_key("Retrasos"): "E - Uso de esperas",
+    _canonical_key("Retrasos (Delay y Wait)"): "E - Uso de esperas",
+}
+
+
+def _allowed_impact_areas_for_payload(
+    *,
+    schema_version: str,
+    review_scope: dict[str, Any],
+) -> set[str]:
+    platform = _safe_str(review_scope.get("platform")).casefold()
+
+    if (
+        schema_version == "pauto_desktop_rows_v1"
+        or "desktop" in platform
+    ):
+        return DESKTOP_ALLOWED_IMPACT_AREAS
+
+    return ALLOWED_IMPACT_AREAS
+
+
+def _rule_impact_map_for_payload(
+    *,
+    schema_version: str,
+    review_scope: dict[str, Any],
+) -> dict[str, str]:
+    platform = _safe_str(review_scope.get("platform")).casefold()
+
+    if (
+        schema_version == "pauto_desktop_rows_v1"
+        or "desktop" in platform
+    ):
+        return DESKTOP_RULE_IMPACT_AREA_MAP
+
+    return RULE_IMPACT_AREA_MAP
+
+
+def _normalize_impact_area(
+    value: Any,
+    *,
+    allowed_impact_areas: set[str] | None = None,
+) -> str:
+    allowed = allowed_impact_areas or ALLOWED_IMPACT_AREAS
     text = _safe_str(value)
     text = text.replace("*", "")
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"\s*-\s*", " - ", text, count=1)
 
-    if text in ALLOWED_IMPACT_AREAS:
+    if text in allowed:
         return text
 
-    return IMPACT_AREA_ALIASES.get(
+    aliased = IMPACT_AREA_ALIASES.get(
         _canonical_key(text),
         text,
     )
+
+    if aliased in allowed:
+        return aliased
+
+    return aliased
 
 
 GENERIC_OR_OLD_IMPACT_KEYS = {
@@ -161,16 +307,27 @@ GENERIC_OR_OLD_IMPACT_KEYS = {
 }
 
 
-def _impact_area_for_rule(rule_name: str, impact_area: Any) -> str:
-    normalized_area = _normalize_impact_area(impact_area)
-    expected_area = RULE_IMPACT_AREA_MAP.get(_canonical_key(rule_name))
+def _impact_area_for_rule(
+    rule_name: str,
+    impact_area: Any,
+    *,
+    allowed_impact_areas: set[str] | None = None,
+    rule_impact_area_map: dict[str, str] | None = None,
+) -> str:
+    allowed = allowed_impact_areas or ALLOWED_IMPACT_AREAS
+    rule_map = rule_impact_area_map or RULE_IMPACT_AREA_MAP
+    normalized_area = _normalize_impact_area(
+        impact_area,
+        allowed_impact_areas=allowed,
+    )
+    expected_area = rule_map.get(_canonical_key(rule_name))
 
     if not expected_area:
-        return normalized_area
+        return normalized_area if normalized_area in allowed else "Otros"
 
     if (
         not normalized_area
-        or normalized_area not in ALLOWED_IMPACT_AREAS
+        or normalized_area not in allowed
         or _canonical_key(impact_area) in GENERIC_OR_OLD_IMPACT_KEYS
     ):
         return expected_area
@@ -408,6 +565,21 @@ def normalize_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(detail_rows, list):
         detail_rows = []
 
+    schema_version = _safe_str(payload.get("schema_version"))
+    review_scope = (
+        payload.get("review_scope")
+        if isinstance(payload.get("review_scope"), dict)
+        else {}
+    )
+    allowed_impact_areas = _allowed_impact_areas_for_payload(
+        schema_version=schema_version,
+        review_scope=review_scope,
+    )
+    rule_impact_area_map = _rule_impact_map_for_payload(
+        schema_version=schema_version,
+        review_scope=review_scope,
+    )
+
     raw_findings: list[dict[str, Any]] = []
 
     for index, row in enumerate(detail_rows, start=1):
@@ -454,6 +626,8 @@ def normalize_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
         impact_area = _impact_area_for_rule(
             rule_name,
             mapped.get("Impact Area"),
+            allowed_impact_areas=allowed_impact_areas,
+            rule_impact_area_map=rule_impact_area_map,
         )
         finding = _safe_str(mapped.get("Finding"))
         suggestion = _safe_str(mapped.get("Suggestion"))
